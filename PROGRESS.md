@@ -1,6 +1,6 @@
-# 项目进度记录：静默猎手 A20 Transformer Agent
+# 项目进度记录：静默猎手 A0 → A20 Transformer Agent
 
-最后更新：2026-12-05 22:15
+最后更新：2026-12-06 12:05
 
 ## 0. 目标与约束（用户口径）
 
@@ -210,29 +210,69 @@
 - 血奖励会**增强**防御倾向，和“少防御”的目标相反；如果对照的目标是防拖沓，先把 `r_hp_by_act` 设成 `[0,0,0,0]`，只开 step/turn。
 - 按幕层数权重把全程层数奖励从 5.5 提到 8.7，终端 `r_win=1.0` 相对更小；如果发现模型“只爬层不收尾”，同步提高 `r_win`。
 
+### 1.11 AMD Radeon Cloud / W7900D 迁移评估（调研，2026-12-06）
+
+**本机实际是 RTX 4060 Laptop 8 GB**（`nvidia-smi`；此前口头说的 4070 不对），当前功耗上限 80 W（最大 140 W），显示还接在独显上。用准备给 AMD 的同款命令（2048 envs × 64 步、4 iterations、`--compact --micro 1024`）在当前桌面负载下重跑：**update 128 s/iteration，约 1,024 步/秒**；独占测试记录是 42.4 s / 2,511 步/秒。2,511 只能在干净环境复现，**重启 + 性能模式 + 关后台后必须重测**；若仍是 1,024，100M 约 27 小时而不是 11.1 小时。
+
+**硬件对比**：W7900D 96 CU、48 GB、864 GB/s、FP32 53、FP16/BF16 矩阵 106 TFLOPS；4060 Laptop 的 FP16/BF16 dense 约 55 TFLOPS（2×FP32 推算）。W7900D 峰值约 1.9×，不是数量级差距。
+
+**迁移结论：算子无需重写。** 模型是纯 ATen（Linear/Embedding/LayerNorm/TransformerEncoder+SDPA、index_select/index_add、gather/log_softmax），没有自定义 CUDA kernel、Triton、flash-attn；模拟器是纯 CPU，Linux 已构建验证。ROCm 6.0–7.2 官方支持 gfx1100，PyTorch 2.9.1 wheel 带 gfx1100 kernel，RDNA3 bf16 完整支持，SDPA 走 AOTriton flash（head_dim ≤ 256），`torch.cuda.CUDAGraph`/`make_graphed_callables` 可用，`set_per_process_memory_fraction` 在 ROCm 有实现（只限 PyTorch allocator）。
+
+**真正的风险在图捕获**：ROCm 官方 graph-safe 表里 rocBLAS ✓、hipBLASLt ⚠️ 部分、MIOpen/CK ✗；我们的模型没有 conv，不碰 MIOpen，但 SDPA/AOTriton 未在表内，需实测。多张图共享 pool 时建议 `TORCH_CUBLAS_WORKSPACE_CACHE=0`，并设 `MIOPEN_FIND_MODE=FAST`。社区报告 ROCm 10.2 在 RDNA3 上有 graph replay 回归（10.1 正常），所以优先用 Base 镜像（ROCm 7.2.1 / Python 3.12 / PyTorch 2.9.1，和本机 torch 同版本）。
+
+**平台事实**（AMD Radeon Cloud 中国站）：基础实例 1 GPU × 16 核 × 55 GB，1 credit/GPU·小时；新用户 100 积分，每天最多换 20，30 天有效；**每账号同时只能开 1 个实例**；root SSH；Base 镜像 ROCm 7.2.1 / Python 3.12 / PyTorch 2.9.1。云上**不要 `pip install torch`**（会装成 CUDA 版覆盖 ROCm 版）。
+
+**判断**：这套训练是 launch/overhead-bound（更新约 108 µs/样本，有效算力只有峰值千分之几），换 GPU 不会自动提速；48 GB 的唯一价值是把 micro 提到 2048/4096，摊薄启动开销。主力 100M 开跑前最多花 1–2 个 credit 验证：`linux_check.sh --train-bench` + `--no-graphs`/micro 变体，只有稳定 ≥ 本机重测值 ×1.3 才考虑迁移。
+
+### 1.12 单一仓库与 A0 → A20 课程训练（2026-12-06）
+
+**仓库合并。** 根目录现在是单一 git 仓库（`main`）。toolkit 与 sim 原来的嵌套 `.git`、bundle 和 submodule 指针一起移到 `.git-backup/`（已 gitignore，恢复方法见该目录 README）；根仓库直接跟踪 sim 源码、bindings、agent、verify、oracle 与文档。合并后 `sim/` 没有嵌套 git，`core_version()` 改读 `sim/CORE_VERSION`（当前 `f456349+dirty`，旧存档的版本串不变）；改 sim 核心时必须同步更新这一行。
+
+**A0/A20 可分离。** `StsVecEnv` 的 ascension 是构造参数（0–20）；两档的 obs（1761 维）与动作 mask（146）形状完全一致，ascension 只是 obs 里的一个数值，所以 A0 权重能直接载入 A20，模型不用改。`train.py` 新增：
+
+| 参数 | 作用 |
+|---|---|
+| `--ascension 0/20` | 覆盖 config.json；训练环境使用它 |
+| `--eval-ascensions 0,20` | 每个评估点分别跑这些进阶；评估行带 `asc` |
+| `--init <weights.pt>` | 从另一份权重热启动（新优化器、step 从 0），用于 A0 → A20 换 out |
+| `--resume` | 不带 `--ascension` 时沿用 `train_state.pt` 里的 ascension，防止续训误切档 |
+
+`weights.pt` / `train_state.pt` 记录 ascension；`play.py` 支持 `--weights`，并优先用权重里的 ascension，`--ascension` 可覆盖。
+
+**验证（2026-12-06）。**
+
+- `train.py --selftest` 全过；A0 smoke（256 envs，`--eval-ascensions 0,20`）训练行 `asc=0`、评估行同时有 0/20。
+- A0 实跑：`runs/silent_a0` 到 262,144 步后正常 STOP 存盘，`weights.pt` / `train_state.pt` 的 `ascension=0`。
+- 衔接 A（推荐，新 out）：`--init runs/silent_a0/weights.pt --ascension 20` 跑 1,024 步正常存盘，`weights.pt` 的 `ascension=20`。
+- 衔接 B（原地续训）：A0 run 复制一份后 `--resume --ascension 20`，从 262,144 步继续、启动行 A20、日志行 `asc=20`。
+- 保护：`--resume` 不带 `--ascension` 时启动行仍是 A0、日志 `asc=0`。
+
+**当前训练。** `runs/silent_a0` 已从 262,144 步续训到 30M，A0 训练、每 2M 步同时评估 A0/A20。本轮约 780–835 步/秒、update 136–145 s、micro 512、显存 7.59/8 GB；机器未开性能模式、功耗上限被锁、独显直连未关，与 1.11 的桌面负载基准同量级，属预期。
+
 ## 2. 当前状态
 
-- **训练已停**（2026-12-05 21:40，按用户要求，为独占 GPU 测试让路）。第一次尝试用的是完整 token 路径，跑到 27 个 iteration、3,538,944 步，**没有存盘**（后台进程收不到 Ctrl+C，第一个里程碑在 10M 步），权重丢失；日志与评估记录保留在 `runs/silent_a20_tree_k4_attempt1_dense/`。参考：2.1M 步时固定种子评估，采样 6.89 层（最大 16）、贪心 6.97 层，胜率 0，每局抓牌 2.9 / 3.5 张（跳过率 19% / 1%）。
-- **电脑待重启**（退出独显直连，把显示切到核显，给 dGPU 腾出显存）。重启后从头启动基线训练：
-
-  ```
-  python examples/silent_a20/train.py --steps 100000000 --out runs/silent_a20_tree_k4 \
-      --compact --micro 1024
-  ```
-
-  实测 2,511 步/秒，100M 约 11.1 小时，显存峰值 2.88 GB。`--compact` 默认开启 CUDA Graphs（首轮约 12 张图捕获，慢约 10 s；之后每张新布局再捕获一次；`--no-graphs` 关闭）。树参数默认 k=4、every=16、sib_prior=1；评估每 2M 步（固定种子 `run_seed(777, i)`、200 局、采样与贪心各一次、真实初始卡组）；权重每 1M 步存盘，每 10M 步留一份里程碑。
+- **A0 课程训练在跑**：`runs/silent_a0`，2026-12-06 从 262,144 步续训到 30M；A0 训练、每 2M 步同时评估 A0/A20。机器未开性能模式、功耗上限被锁、独显直连未关，实测约 780–835 步/秒（update 136–145 s、micro 512、显存 7.59/8 GB），与 1.11 的桌面负载基准同量级，属预期。
+- **A0 → A20 衔接已验证**（详见 1.12）：新 out 用 `--init runs/silent_a0/weights.pt --ascension 20`（推荐，配 `--lr 0.0001`）；或同一 out `--resume --ascension 20`（保留优化器状态）。`--resume` 不带 `--ascension` 时沿用存档里的档位。
+- 第一次 A20 基线（完整 token 路径，3.54M 步，未存盘）日志在 `runs/silent_a20_tree_k4_attempt1_dense/`；2.1M 步评估：采样 6.89 层 / 贪心 6.97 层，胜率 0。
 - **停止方法**：在 `--out` 目录里放一个名为 `STOP` 的文件，它在当前 iteration 做完后存盘退出（后台进程收不到 Ctrl+C，这一点已实测）。意外断电/硬杀最多丢 1M 步（约 8 分钟）。
-- **看进度**：`tail -5 runs/silent_a20_tree_k4/train.log`；`log.jsonl` 里带 `"eval"` 的行是评估，带 `tokens`/`micro_min` 的是每轮更新实际承载的量。
-- 中断后续训：同一条命令加 `--resume`。
+- **看进度**：`tail -5 runs/silent_a0/train.log`；`log.jsonl` 里带 `"eval"` 的行是评估（`asc` 区分 0/20），带 `tokens`/`micro_min` 的是每轮更新实际承载的量。
+- 中断后续训：同一条命令加 `--resume`（不带 `--ascension` 会沿用存档里的档位）。
 - 训练进程运行期间用 `SetThreadExecutionState` 阻止空闲睡眠。本机接电源时的空闲睡眠超时是 2 小时，GPU 满载不算用户活动。这是进程级的，不改电源计划，进程退出即失效。
-- `sim/` git 状态 `f456349+dirty`，四处改动：**Neow 修复**（行为修复）、**pybind11 v2.13.6**（绑定层）、**`bindings/sts_env.cpp` 的 fork**（绑定层）、**`docs/env.md`**。重新 clone 后要重新应用，否则回放又会出现 Neow 差 9 血。
+- **仓库已合并**（2026-12-06）：嵌套 toolkit/sim 的 `.git` 与 bundle 在 `.git-backup/`（不要删）；sim 核心版本串由 `sim/CORE_VERSION` 记录（当前 `f456349+dirty`）。本地核心改动：**Neow 修复**、**pybind11 v2.13.6**、**`bindings/sts_env.cpp` 的 fork**、**`docs/env.md`**、**`sts_core` 的 PIC**。
 - `build/recorder/stsrecorder.jar` 已重新编译并同步到 `truth/game/mods/stsrecorder.jar`，两者哈希一致，回放验证通过。
 - **Linux 构建已通**（2026-12-06，魔搭 8 核 32G CPU 实例）：GCC 11.4 / Python 3.11 / pybind11 2.13.6，`sts_env_check`、`sts_rl.check_env`、4 个 Windows 存档的 Linux 重放、fork 检查全部通过；唯一修复是 `sts_core` 加 PIC（见 1.9）。训练仍按计划在 Windows 上跑。
 
 ## 3. 下一步
 
-1. **重启后启动基线训练**（命令见上）。到 50M 步时汇总一次评估，100M 结束时做最终汇总：从 `log.jsonl` 的评估行取 A20 胜率（打过第三幕 Boss）、平均层数、心脏击杀率，与上游 Defect（144M 步、平均 19.6 层、0 胜）对比。
-2. **真机回放回归**（需要 Steam 在跑）：`python -m sts_rl.report runs/silent_a20_tree_k4` 看抓牌和跳过率；从 `runs/` 抽 20 局 `python -m sts_rl.replay <run.json> --game`，DIFF 率 >1% 立即停下修 sim。
+1. **A0 阶段 → A20 阶段**：A0 跑到 30M，或 A0 采样胜率（200 局、固定种子）稳定在 ~80% 后放 `STOP`；然后从 A0 权重热启动 A20：
+
+   ```
+   python examples/silent_a20/train.py --steps 100000000 --out runs/silent_a20 \
+       --ascension 20 --eval-ascensions 0,20 --init runs/silent_a0/weights.pt --lr 0.0001 --compact --micro 1024
+   ```
+
+   A20 看 `asc=20` 的评估行（A20 胜率、平均层数、心脏击杀率），同时保留 `asc=0` 行观察遗忘；与上游 Defect（144M 步、平均 19.6 层、0 胜）对比。
+2. **真机回放回归**（需要 Steam 在跑）：`python -m sts_rl.report runs/silent_a0` 看抓牌和跳过率；从 `runs/` 抽 20 局 `python -m sts_rl.replay <run.json> --game`，DIFF 率 >1% 立即停下修 sim。
 3. **树状复用的对照实验**：`--tree-k 1` 跑同样步数。它是样本效率手段，不提速（原因见 1.8）；有没有加快涌现只有对照能回答。运行内代理指标是 `mse_v` 对 `mse_b`（分叉节点上评论家基线与兄弟基线的均方误差，目前兄弟基线约准 3 倍）。
 4. **可选：按战斗类型的差分间隔**（`--every-normal/--every-elite/--every-boss/--every-ooc`、`--start-gap`，已实现并测过，默认关闭）。用户的计划是普通战斗 1–3 次、精英 3–6 次、Boss 6–10 次；当前统一 16 步在后期长战斗里已接近这个范围。
 5. **可选：kernel 融合**（torch.compile + `triton-windows` 3.5.1.post2x，需与 torch 2.9.1 的 Triton 3.5 对齐）。现状已是纯 GPU 时间，融合能把每样本时间再压一些；代价是第三方轮子、重编译停顿与数值变化。未做。
@@ -257,4 +297,7 @@
 | Linux 验证包 | `pack/sts_linux_check.tar.gz`（`bash sts_linux_check/linux_check.sh [--with-torch]`） |
 | CUDA 图管理器 | `sts-lightspeed-toolkit/examples/silent_a20/graphs.py` |
 | 第一次尝试（完整 token 路径，已停） | `sts-lightspeed-toolkit/runs/silent_a20_tree_k4_attempt1_dense/` |
-| 基线训练输出 | `sts-lightspeed-toolkit/runs/silent_a20_tree_k4/`（`train.log`、`log.jsonl`、`weights.pt`、`milestones/`） |
+| 当前 A0 训练 | `sts-lightspeed-toolkit/runs/silent_a0/`（`train.log`、`log.jsonl`、`weights.pt`、`milestones/`） |
+| A20 阶段（待启动） | `sts-lightspeed-toolkit/runs/silent_a20/` |
+| 合并前仓库备份 | `.git-backup/`（旧 `.git`、bundle、恢复说明） |
+| core 版本串 | `sts-lightspeed-toolkit/sim/CORE_VERSION` |
