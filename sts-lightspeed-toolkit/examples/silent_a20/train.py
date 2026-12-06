@@ -1,0 +1,290 @@
+"""PPO for the Silent A20 Transformer agent, trained on tree rollouts.
+
+    python examples/silent_a20/train.py --steps 100000000 --out runs/silent_a20_tree
+    python examples/silent_a20/train.py --tree-k 1 --out runs/silent_a20_flat      # no forking: plain PPO
+    python examples/silent_a20/train.py --resume --steps 200000000 --out runs/silent_a20_tree
+    python examples/silent_a20/train.py --selftest                                  # the pieces
+    python examples/silent_a20/train.py --smoke                                     # a short run on small sizes
+
+The model is agent.py and the hyperparameters are config.json ("training"); the command line adds the run settings and
+the tree (tree.py: forks off a shared prefix, the sibling difference between the branches).
+
+Written to --out: weights.pt for play.py ({"agent": state dict}), train_state.pt to resume (both every --save-every
+steps and at the end), log.jsonl (one row per iteration, one per evaluation), milestones/ (weights every
+--milestone-every steps) and the training runs' archive (episodes.jsonl, runs/: python -m sts_rl.report <out>).
+
+To stop a run and keep its progress, create the file STOP in --out: it stops after the iteration in progress, saved.
+Training runs may start with extra cards or a thinner deck (start_share, thin_share: upstream's settings, not the real
+game). Evaluations are the real game, on fixed seeds that training never uses.
+
+Speed: --compact leaves out the empty token slots of each batch (a state fills about 20 of the 75; the output is the
+same, verify/compact_check.py), and then --micro 2048 fits: about twice the steps per second of the default path.
+"""
+import argparse
+import json
+import shutil
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from sts_rl import RewardConfig, RunArchive, RunStats, StsVecEnv  # noqa: E402
+
+from agent import EmbedAgent, no_unpick, token_keep  # noqa: E402
+from graphs import GraphedPolicy  # noqa: E402
+from ppo import selftest, update  # noqa: E402
+from rollout import Rollout, autocast, collect, returns  # noqa: E402
+from tree import Tree  # noqa: E402
+
+EVAL_SEED = 777     # evaluations only; training seeds are run_seed(--seed + 1000 * restarts, i) and on
+REAL = lambda e: "start_cards" not in e and "start_thin" not in e  # noqa: E731  (a real game: the starter deck)
+
+
+@torch.no_grad()
+def evaluate(agent, env, runs, sample, amp, device, compact=False):
+    """``runs`` runs of the real game from fixed seeds. sample: play as in training; else take the likeliest action."""
+    obs, info = env.reset(seed=EVAL_SEED)
+    eps = []
+    while len(eps) < runs:
+        o = torch.as_tensor(np.asarray(obs), device=device)
+        m = no_unpick(o, torch.as_tensor(np.asarray(info["mask"]), dtype=torch.bool, device=device))
+        with autocast(device, amp):
+            dist, _ = agent.dist_value(o, m, keep=token_keep(obs) if compact else None)
+        act = dist.sample() if sample else dist.logits.argmax(-1)
+        obs, _, _, _, info = env.step(act.cpu().numpy())
+        eps += info["episodes"]
+    return eps[:runs]
+
+
+def ep_scalars(eps):
+    """What finished runs say. win: the act 3 boss beaten (with all three keys the run goes on to act 4)."""
+    floor = np.array([e["floor"] for e in eps], np.float64)
+    act = np.array([e["act"] for e in eps])
+    won = np.array([e["won"] for e in eps], bool)
+    offers = [o["picked"] is not None for e in eps for o in e["card_offers"]]
+    return {"floor": float(floor.mean()), "floor_sd": float(floor.std()), "floor_max": int(floor.max()),
+            "act": float(act.mean()), "win": float((won | (act == 4)).mean()), "heart": float((won & (act == 4)).mean()),
+            "return": float(np.mean([e["return"] for e in eps])), "length": float(np.mean([e["length"] for e in eps])),
+            "picked": float(np.sum(offers) / len(eps)), "skip": float(1 - np.mean(offers)) if offers else 0.0}
+
+
+def save(out, agent, opt, step, resets, cfg, tr, milestone=False):
+    sd = agent.state_dict()
+    torch.save({"agent": sd, "steps": step, "model": cfg["model"], "training": tr}, out / "weights.pt")
+    torch.save({"agent": sd, "opt": opt.state_dict(), "step": step, "resets": resets}, out / "train_state.pt")
+    if milestone:
+        (out / "milestones").mkdir(exist_ok=True)
+        shutil.copyfile(out / "weights.pt", out / "milestones" / f"w{step // 1_000_000:04d}M.pt")
+
+
+def keep_awake():
+    """While this process runs, the system does not go to sleep for idleness (a training run is not activity, and on
+    mains power Windows sleeps after two idle hours by default). Windows only; it ends with the process and changes
+    no setting."""
+    if sys.platform == "win32":
+        import ctypes
+        ok = ctypes.windll.kernel32.SetThreadExecutionState(0x80000000 | 0x00000001)   # ES_CONTINUOUS | ES_SYSTEM_REQUIRED
+        print("idle sleep off while this runs" if ok else "could not ask the system to stay awake", flush=True)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--out", default="runs/silent_a20_tree")
+    ap.add_argument("--config", default=None, help="a variant of config.json (reward weights, model, training); "
+                    "for an A/B against the default config")
+    ap.add_argument("--steps", type=int, default=100_000_000, help="env steps to train to (--resume: from where it stopped)")
+    ap.add_argument("--tree-k", type=int, default=4, help="slots per group; 1 = no forking (plain PPO)")
+    ap.add_argument("--tree-every", type=int, default=16, help="steps between a group's forks, everywhere unless the "
+                    "per-kind flags below say otherwise")
+    for kind in ("ooc", "normal", "elite", "boss"):
+        ap.add_argument("--every-" + kind, type=int, default=None,
+                        help="steps between forks while the survivor is " + {"ooc": "out of combat", "normal": "in a normal fight",
+                                                                            "elite": "in an elite fight", "boss": "in a boss fight"}[kind])
+    ap.add_argument("--start-gap", type=int, default=0, help="a fight the group has not forked in yet forks at its first "
+                    "state with a choice, no sooner than this many steps after its last fork (0 = off)")
+    ap.add_argument("--sib-prior", type=float, default=1.0, help="weight of the critic's value among the sibling returns")
+    ap.add_argument("--no-start-share", action="store_true", help="every training run starts with the real starter deck")
+    ap.add_argument("--micro", type=int, default=1024, help="samples per forward and backward in the update")
+    ap.add_argument("--compact", action="store_true", help="leave out the empty token slots of each batch (the same "
+                    "output for less work: a state fills about 20 of the 75), alike states in one micro-batch")
+    ap.add_argument("--no-graphs", action="store_true", help="do not run the update from captured CUDA graphs: each "
+                    "operator is dispatched from Python, which is about a quarter slower")
+    ap.add_argument("--token-budget", type=int, default=98_304,
+                    help="with --compact: the most samples x tokens one forward and backward holds. A late run's states "
+                         "carry three times the tokens of an early one's: they then go fewer to a micro-batch (about 4 GB)")
+    ap.add_argument("--mem-cap", type=float, default=0.75,
+                    help="the share of the GPU's memory this process may take; the rest stays with the display and other "
+                         "programs. Past it PyTorch raises, and a micro-batch is halved, instead of the driver quietly "
+                         "lending system memory (several times slower)")
+    ap.add_argument("--eval-every", type=int, default=2_000_000)
+    ap.add_argument("--eval-runs", type=int, default=200)
+    ap.add_argument("--save-every", type=int, default=1_000_000, help="steps between saves of weights.pt and train_state.pt")
+    ap.add_argument("--milestone-every", type=int, default=10_000_000, help="steps between weights kept for good in milestones/")
+    ap.add_argument("--log-every", type=int, default=5, help="iterations between console lines")
+    ap.add_argument("--max-hours", type=float, default=0.0, help="stop and save after this long (0 = no limit)")
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    ap.add_argument("--no-amp", action="store_true")
+    ap.add_argument("--allow-sleep", action="store_true", help="do not keep the system awake while training")
+    ap.add_argument("--resume", action="store_true", help="continue the run in --out")
+    ap.add_argument("--smoke", action="store_true", help="a short run on small sizes, with the state-sharing check on")
+    ap.add_argument("--selftest", action="store_true", help="check the pieces and exit")
+    for key, kind in (("n-envs", int), ("rollout", int), ("epochs", int), ("minibatch", int), ("lr", float), ("gamma", float),
+                      ("lam", float), ("clip", float), ("ent", float), ("vf", float)):
+        ap.add_argument("--" + key, type=kind, default=None, help="overrides config.json")
+    a = ap.parse_args()
+    if a.selftest:
+        selftest()
+        return
+    if not a.allow_sleep:
+        keep_awake()
+
+    torch.manual_seed(a.seed)
+    torch.distributions.Distribution.set_default_validate_args(False)
+    device = torch.device(a.device)
+    amp = not a.no_amp
+    if device.type == "cuda" and 0 < a.mem_cap < 1:
+        try:
+            torch.cuda.set_per_process_memory_fraction(a.mem_cap, torch.cuda.current_device())
+        except (AttributeError, RuntimeError) as e:   # a build without it (some ROCm builds): run without the cap
+            print(f"no per-process memory cap on this build ({e}); continuing without it", flush=True)
+    cfg = json.loads((Path(a.config) if a.config else HERE / "config.json").read_text(encoding="utf-8"))
+    tr = dict(cfg["training"])
+    for key in ("n_envs", "rollout", "epochs", "minibatch", "lr", "gamma", "lam", "clip", "ent", "vf"):
+        if getattr(a, key) is not None:
+            tr[key] = getattr(a, key)
+    micro, eval_runs, log_every = a.micro, a.eval_runs, a.log_every
+    if a.smoke:
+        tr.update(n_envs=256, rollout=8, minibatch=512)
+        micro, eval_runs, log_every = min(micro, 128), 40, 1
+        a.steps = min(a.steps, 256 * 8 * 12)
+    if a.no_start_share:
+        tr.update(start_share=0.0, start_max=0, thin_share=0.0)
+    every = [x or a.tree_every for x in (a.every_ooc, a.every_normal, a.every_elite, a.every_boss)]   # ooc, normal, elite, boss
+    n, T = tr["n_envs"], tr["rollout"]
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    logf = open(out / "log.jsonl", "a", buffering=1)
+
+    def log(row):
+        logf.write(json.dumps(row) + "\n")
+
+    agent = EmbedAgent(**cfg["model"]).to(device)
+    opt = torch.optim.Adam(agent.parameters(), lr=tr["lr"], eps=1e-5)
+    graphs = GraphedPolicy(agent, amp) if (a.compact and not a.no_graphs and device.type == "cuda") else None
+    step, resets = 0, 0
+    if a.resume and (out / "train_state.pt").is_file():
+        ck = torch.load(out / "train_state.pt", map_location=device, weights_only=True)
+        agent.load_state_dict(ck["agent"])
+        opt.load_state_dict(ck["opt"])
+        step, resets = ck["step"], ck.get("resets", 0) + 1
+        print(f"resumed at {step:,} steps", flush=True)
+    (out / "train_config.json").write_text(json.dumps({"args": vars(a), "training": tr, "model": cfg["model"]}, indent=1))
+
+    def rew(x):     # a scalar, or four per-act weights (r_hp_by_act / r_floor_by_act)
+        return tuple(float(v) for v in x) if isinstance(x, (list, tuple)) else float(x)
+    reward = RewardConfig(**{k[2:]: rew(x) for k, x in tr.items() if k.startswith("r_")})
+    kw = dict(ascension=cfg["ascension"], characters=cfg["character"], max_steps=cfg["max_steps"], reward=reward)
+    archive = RunArchive(out, keep_top=20, keep_floor=20, sample_rate=0.004,
+                         meta={"model": "silent_a20", "seed": a.seed, "tree_k": a.tree_k, "tree_every": every,
+                               "start_gap": a.start_gap, "step": step})
+    env = StsVecEnv(n=n, archive=archive, copy=False, start_share=tr["start_share"], start_max=tr["start_max"],
+                    thin_share=tr["thin_share"], **kw)
+    eval_env = StsVecEnv(n=100, **kw)
+    tree, ro, stats = Tree(n, a.tree_k, every, a.seed, a.start_gap), Rollout(T, n, device), RunStats()
+    env.reset(seed=a.seed + 1000 * resets)     # each start its own runs; the evaluation seeds are never trained on
+    print(f"{n} envs x {T} steps, tree k={a.tree_k} every {every} (out of combat, normal, elite, boss), start gap "
+          f"{a.start_gap}, minibatch {tr['minibatch']} x {micro}{', compact tokens' if a.compact else ''}"
+          f"{', cuda graphs' if graphs else ''}, "
+          f"{sum(p.numel() for p in agent.parameters()) / 1e6:.2f}M parameters, {device}", flush=True)
+
+    next_eval, next_save, it, t_start = step + a.eval_every, step + a.save_every, 0, time.perf_counter()
+    try:
+        while step < a.steps:
+            agent.eval()
+            t0 = time.perf_counter()
+            v_last, forks, eps, shared, by = collect(env, tree, agent, ro, amp, device, check=a.smoke, compact=a.compact)
+            adv, vt, cmp = returns(ro, v_last, a.tree_k, tr["gamma"], tr["lam"], a.sib_prior)
+            if device.type == "cuda":
+                torch.cuda.synchronize()
+            t1 = time.perf_counter()
+            agent.train()
+            while True:      # a micro-batch that does not fit is halved (the few optimizer steps taken are repeated)
+                try:
+                    m = update(agent, opt, ro, adv, vt, tr, micro, amp, device, compact=a.compact, budget=a.token_budget,
+                               graphs=graphs)
+                    break
+                except torch.cuda.OutOfMemoryError:
+                    opt.zero_grad(set_to_none=True)
+                    torch.cuda.empty_cache()
+                    micro = max(micro // 2, 64)
+            if device.type == "cuda":
+                torch.cuda.synchronize()
+            for t in range(T):                       # the normaliser moves between rollouts, never inside one
+                agent.norm.update(torch.as_tensor(ro.obs[t], device=device))
+            step, it = step + T * n, it + 1
+            real = [e for e in eps if REAL(e)]
+            for e in real:
+                stats.add(e)
+            row = {"step": step, "it": it, "sps": T * n / (time.perf_counter() - t0), "rollout_s": t1 - t0,
+                   "update_s": time.perf_counter() - t1, "forks_per_tick": forks / T, "shared": shared,
+                   "cohort": (ro.coh >= 0).float().mean().item(), "micro": micro,
+                   "tokens": m[5], "micro_min": int(m[6]),       # what the micro-batches held (a late run's grow heavy)
+                   "graphs": graphs.captures if graphs else 0,
+                   "pg": m[0], "vl": m[1], "ent": m[2], "kl": m[3], "clipfrac": m[4]}
+            if cmp[0]:
+                row.update(mse_v=(cmp[1] / cmp[0]).item(), mse_b=(cmp[2] / cmp[0]).item())   # fork states: critic, siblings
+            if a.tree_k > 1:                    # forks per fight, by kind (the plan's own measure of the density)
+                per_fight = np.where(by[1] > 0, by[0] / np.maximum(by[1], 1), 0.0).tolist()
+                row.update(forks_by=by[0].tolist(), fights_by=by[1].tolist(), forks_per_fight=per_fight)
+            row.update({"train_" + k: v for k, v in ep_scalars(real).items()} if real else {})
+            if device.type == "cuda":
+                row["peak_gb"] = torch.cuda.max_memory_allocated() / 2 ** 30
+            log(row)
+            if it % log_every == 0:
+                print(f"{step / 1e6:8.1f}M  {row['sps']:>6,.0f}/s  rollout {row['rollout_s']:5.1f}s  update "
+                      f"{row['update_s']:6.1f}s  floor {row.get('train_floor', 0):4.1f}  win {row.get('train_win', 0):5.1%}  "
+                      f"len {row.get('train_length', 0):5.0f}  ent {m[2]:.2f}  kl {m[3]:.4f}  clip {m[4]:4.1%}  vl {m[1]:.3f}"
+                      f"  forks {forks / T:5.1f}/tick  cohort {row['cohort']:5.1%}  shared {shared:5.1%}"
+                      f"  {m[5]:.0f} tok/sample  micro >= {int(m[6])}  peak {row.get('peak_gb', 0):.2f} GB"
+                      + (f"  forks/fight normal {row['forks_per_fight'][1]:.1f} elite {row['forks_per_fight'][2]:.1f} "
+                         f"boss {row['forks_per_fight'][3]:.1f}" if "forks_per_fight" in row else "")
+                      + (f"  mse_v {row['mse_v']:.3f}  mse_b {row['mse_b']:.3f}" if "mse_v" in row else ""), flush=True)
+
+            if step >= next_eval:
+                agent.eval()
+                for mode, sample in (("sampled", True), ("greedy", False)):
+                    e = ep_scalars(evaluate(agent, eval_env, eval_runs, sample, amp, device, compact=a.compact))
+                    log({"step": step, "eval": mode, **e})
+                    print(f"{step / 1e6:8.1f}M  eval {mode:8s} floor {e['floor']:5.2f} +-{e['floor_sd']:4.1f} "
+                          f"(max {e['floor_max']:2d})  win {e['win']:5.1%}  heart {e['heart']:5.1%}  act {e['act']:.2f}"
+                          f"  return {e['return']:.2f}  len {e['length']:.0f}  picked {e['picked']:.1f}/run"
+                          f"  skip {e['skip']:.0%}", flush=True)
+                next_eval += a.eval_every
+            if step >= next_save:
+                save(out, agent, opt, step, resets, cfg, tr, milestone=step % a.milestone_every == 0)
+                stats.save(out / "stats.json")
+                next_save += a.save_every
+            if (out / "STOP").is_file():     # how to stop a run between two iterations with everything saved: a background
+                (out / "STOP").unlink()      # process on Windows does not get Ctrl+C, so it is asked by file
+                print("STOP found: stopping with everything saved", flush=True)
+                break
+            if a.max_hours and time.perf_counter() - t_start > a.max_hours * 3600:
+                print("time limit reached", flush=True)
+                break
+    except BaseException:
+        save(out, agent, opt, step, resets, cfg, tr)
+        raise
+    save(out, agent, opt, step, resets, cfg, tr, milestone=True)
+    stats.save(out / "stats.json")
+    archive.close()
+    print(f"trained {step:,} steps; evaluation (greedy) of the final policy:", flush=True)
+    print(RunStats(evaluate(agent, eval_env, eval_runs, False, amp, device, compact=a.compact)).summary(), flush=True)
+
+
+if __name__ == "__main__":
+    main()

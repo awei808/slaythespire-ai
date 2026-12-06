@@ -1,5 +1,5 @@
-# 嵌套源码仓库：sts-lightspeed-toolkit 与 sim 由各自的 git 管理
-/sts-lightspeed-toolkit/
+# 合并前两个嵌套仓库的 .git 与 bundle（保留上游历史，见 .git-backup/README）
+/.git-backup/
 
 # 真机副本（约 544 MB，含游戏资源）
 /truth/

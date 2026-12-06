@@ -1,0 +1,42 @@
+{
+ "character": "defect",
+ "ascension": 20,
+ "steps_trained": 144179200,
+ "max_steps": 5000,
+ "model": {
+  "shared": true,
+  "attn": true,
+  "card_vec": 32,
+  "hand_set": true,
+  "choice_set": true,
+  "potion_set": true
+ },
+ "training": {
+  "n_envs": 4096,
+  "rollout": 64,
+  "epochs": 3,
+  "minibatch": 8192,
+  "lr": 0.00025,
+  "gamma": 0.995,
+  "lam": 0.95,
+  "clip": 0.2,
+  "ent": 0.01,
+  "vf": 0.5,
+  "start_share": 0.28,
+  "start_max": 6,
+  "thin_share": 0.12,
+  "free_rewards": true,
+  "free_plays": true,
+  "turn_time": true,
+  "r_floor": 0.1,
+  "r_act": 1.0,
+  "r_win": 1.0,
+  "r_act4": 0.5,
+  "r_heart": 3.0,
+  "r_key": 0.1,
+  "r_combat": 0.05,
+  "r_elite": 0.2,
+  "r_boss": 0.5,
+  "r_gold_earned": 0.003
+ }
+}

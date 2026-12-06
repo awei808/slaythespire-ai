@@ -1,0 +1,12 @@
+sts.config.json
+vendor/
+build/
+runs/
+*.pyd
+*.so
+*.exe
+*.obj
+*.jar
+*.egg-info/
+__pycache__/
+.venv/
