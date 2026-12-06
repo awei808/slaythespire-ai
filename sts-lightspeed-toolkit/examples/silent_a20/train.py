@@ -234,8 +234,6 @@ def main():
     try:
         while step < a.steps:
             agent.eval()
-            if graphs is not None:     # graph pools keep ~3.5 GB: release the allocator's cached, unused blocks
-                torch.cuda.empty_cache()   # before the rollout forward (one batch of 2048 states) so it fits --mem-cap
             t0 = time.perf_counter()
             v_last, forks, eps, shared, by = collect(env, tree, agent, ro, amp, device, check=a.smoke, compact=a.compact)
             adv, vt, cmp = returns(ro, v_last, a.tree_k, tr["gamma"], tr["lam"], a.sib_prior)

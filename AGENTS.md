@@ -91,7 +91,7 @@ touch runs/silent_a0/STOP     # 它在当前 iteration 做完后存盘退出（�
 9. **训练运行期间不要改 sim 核心**（`src/`、`include/`）：存档盖的是 core 版本，中途改会让前后存档对不上。也不要再开第二个占 GPU 的训练进程：显存只有 8 GB，GPU 更新时已到热降频边缘。
 10. trainer 里 `RunningNorm` 只在一个 iteration 的**更新之后**才更新统计量。采样途中更新会让 PPO 的新旧 logp 用上不同的归一化，比值带偏差。
 11. 评估只看 `log.jsonl` 里带 `"eval"` 的行（固定种子 `run_seed(777, i)`、真实初始卡组），A0/A20 用行里的 `asc` 区分。训练对局里有 40% 带开局加牌或精简卡组（`start_share` / `thin_share`），不是真实游戏，不能当胜率报。
-12. **显存**：这块卡的驱动默认在显存不足时借用系统内存（慢数倍且不报错）。训练器用 `--mem-cap`（默认 0.75）给进程设上限、用 `--token-budget`（默认 98,304 样本×token）按 token 数切 micro-batch，后期 20+ 遗物时显存仍约 3 GB。A0 长局到 ~2.9M 步时 rollout 在 0.75 cap 下 OOM（CUDA Graphs 私有池占 3.54 GB）；现在带图路径每轮 rollout 前 `torch.cuda.empty_cache()`，A0 用 `--mem-cap 0.85`。改模型前向后必须重跑 `verify/compact_check.py` 与 `verify/static_check.py`。
+12. **显存**：这块卡的驱动默认在显存不足时借用系统内存（慢数倍且不报错）。训练器用 `--mem-cap`（默认 0.75）给进程设上限、用 `--token-budget`（默认 98,304 样本×token）按 token 数切 micro-batch，后期 20+ 遗物时显存仍约 3 GB。A0 长局到 ~2.9M 步时 rollout 在 0.75 cap 下 OOM（CUDA Graphs 私有池占 3.54 GB）；A0 用 `--mem-cap 0.8`。不要每轮 `torch.cuda.empty_cache()`——实测会把 rollout 从 9 s 拖到 17–25 s。改模型前向后必须重跑 `verify/compact_check.py` 与 `verify/static_check.py`。
 13. 后台训练进程收不到 Ctrl+C（实测），停它只认 `--out` 目录里的 `STOP` 文件。
 14. **`--compact` 默认走 CUDA Graphs**（`graphs.py`：每种（批大小, token 布局）一张图，共用显存池，上限 12 张）。静态路径里不能出现 CPU 列表索引（会同步拷到设备，捕获直接失败）、`.item()`、数据相关的形状；`RunningNorm.update` 必须原地更新（图持有缓冲区地址）。图路径与逐算子路径逐位等价，见 `verify/static_check.py`。micro 用 1024；2048 会溢出到系统内存反而变慢。
 
@@ -115,5 +115,5 @@ touch runs/silent_a0/STOP     # 它在当前 iteration 做完后存盘退出（�
 
 - 仓库已合并为单一根仓库（2026-12-06）：toolkit 与 sim 的嵌套 `.git` 备份在 `.git-backup/`，根仓库跟踪全部源码；`core_version()` 改读 `sim/CORE_VERSION`，仍返回 `f456349+dirty`。
 - **当前在跑 A0 课程训练**：`runs/silent_a0`，已从 262,144 步续训到 30M，每 2M 步同时评估 A0/A20。第一次 A20 基线（完整 token 路径，3.54M 步，未存盘）日志在 `runs/silent_a20_tree_k4_attempt1_dense/`。
-- 2026-12-06 13:04 重启后当前是狂暴模式（140 W）+ 独显直连关闭：A20 基准 2,605–2,640 步/秒、update 41 s。A0 已过 3.4M 步；2.9M 时 rollout OOM 一次（CUDA 图私有池 3.54 GB），改为每轮 rollout 前 `torch.cuda.empty_cache()` + `--mem-cap 0.85` 后恢复 **~1,650–1,990 步/秒**（micro 512、峰值 3.12 GB），30M 约 **4–4.5 小时**。游戏模式 + 独显直连的文档记录是 2,511 / 42.4 s，狂暴只快 4–5%；训练时 GPU 功耗 59–76 W（温度到 87 °C），未触及 140 W 上限，**没有必要为速度开狂暴，游戏模式足够；在意温度/噪音就切回游戏模式，速度基本不变**。之前办公模式 + 独显直连下 A0 只有 780–835 步/秒。
+- 2026-12-06 13:04 重启后当前是狂暴模式（140 W）+ 独显直连关闭：A20 基准 2,605–2,640 步/秒、update 41 s。A0 已过 4M 步；2.9M 时 rollout OOM 一次（CUDA 图私有池 3.54 GB）。最终用 `--mem-cap 0.8`、保留图、不做每轮 `empty_cache`：rollout 9–17 s、**~1,600–1,850 步/秒**，30M 约 **4.5–5 小时**。游戏模式 + 独显直连的文档记录是 2,511 / 42.4 s，狂暴只快 4–5%；训练时 GPU 功耗 59–76 W（温度到 87 °C），未触及 140 W 上限，**没有必要为速度开狂暴，游戏模式足够；在意温度/噪音就切回游戏模式，速度基本不变**。之前办公模式 + 独显直连下 A0 只有 780–835 步/秒。
 - 树状复用是样本效率手段，不提速（结构性原因见 `PROGRESS.md` 1.8）；它是否加快涌现需要 `--tree-k 1` 对照。紧凑 token + CUDA Graphs 是精确优化（约 2.4 倍于最初的完整路径），已验证逐位等价。
