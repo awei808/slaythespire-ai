@@ -264,15 +264,19 @@
 
 **接入方式。** Edge + ZCode Browser Bridge 可以操作控制台；JupyterLab 地址 `https://jupyter.anruicloud.com/instances/rgapi-one-click-52003-7b053882/lab`。Jupyter 没有 token/cookie 可导出，但页面同源 API 可用：`api/contents` 上传/读取文件（base64 PUT），`api/terminals` + WebSocket `terminals/websocket/1` 执行 shell（root）。762 KB 的 `pack/sts_linux_check.tar.gz` 直接上传到 `/workspace` 并解压；当前 `train.py`、`play.py`、`archive.py`、`CORE_VERSION` 也通过 contents API 覆盖进裁剪树。
 
-**构建与保真度。** 脚本的 `pip install --user numpy` 在 venv 里失败，改为 `python3 -m pip install numpy cmake ninja` 后 `linux_check.sh --train-bench` 全过：4 个 Windows 存档全部 `reproduces: yes`，fork/reward 检查 OK，torch 识别 ROCm GPU。ROCm 上 CUDA Graphs（hipGraph）可用；只出现一个 `AccumulateGrad` stream mismatch 警告，图捕获正常（5–8 张）。
+**构建与保真度。** 脚本的 `pip install --user numpy` 在 venv 里失败，改为 `python3 -m pip install numpy cmake ninja` 后 `linux_check.sh --train-bench` 全过：4 个 Windows 存档全部 `reproduces: yes`，fork/reward 检查 OK，torch 识别 ROCm GPU。ROCm 上 CUDA Graphs（hipGraph）能捕获（5–8 张），但长跑后在评估里触发 HIP `unspecified launch failure`，最终改用 `--no-graphs`。
 
 **基准（A20，2048 envs × 64 步，4 iterations，micro 1024）。** 3,350 / 4,195 / 4,147 / 4,168 步/秒，update 24.2–29.0 s，峰值 3.85 GB。对照本机狂暴模式 2,605–2,640 步/秒、micro 512，AMD 约 **1.6×**；48 GB 显存完全不再有 8 GB OOM 问题。
 
-**AMD A0 训练。** 从 0 起步，60M 步、`--max-hours 7`、A0 训练、每 2M 步同时评估 A0/A20、`--compact --micro 1024`，输出在 `/workspace/runs/silent_a0`。前两轮 **3,831 / 4,033 步/秒**，update 26.3 / 25.5 s，峰值 3.33 / 4.16 GB，`asc=0`。按 4,000 步/秒，60M 约 4.2 小时。本机 A0 仍在跑（约 10M 步、1,197 步/秒），可随时 STOP 让出机器。
+**AMD A0 训练。** 从 0 起步，60M 步、`--max-hours 7`、A0 训练、每 2M 步同时评估 A0/A20，输出在 `/workspace/runs/silent_a0`。前两轮 `--compact --micro 1024`（带图）3,831 / 4,033 步/秒；**跑到 2,097,152 步第一次评估时 hipGraph 在 `evaluate` 里报 HIP `unspecified launch failure`，进程 abort**（有效 `train_state` 只到 1,048,576，损坏的 `weights.pt` 51 KB）。旧 run 归档为 `silent_a0_graphs_crash_2M`。
+
+**最终 AMD 配置：`--no-graphs --micro 4096 --token-budget 393216`。** 4-iteration 基准 4,078 / 4,135 / 4,182 / 4,315 步/秒，峰值 8.37 GB，262k/524k 两次 A0/A20 评估全部通过；micro 4096 在 48 GB 上可行，速度和图路径相当（瓶颈仍是 CPU 发射）。从 1,048,576 步续训到 4.19M 时 3,843–4,105 步/秒、峰值 9.37 GB。3,145,728 步评估：A0 采样/贪心 9.82 / 11.13 层，A20 6.69 / 6.93 层，胜率 0。按 4,000 步/秒，60M 约 3.9 小时。
+
+**监控与下载（CronCreate，每 20 分钟）。** 实例上 `python3 -m http.server 8765 --directory /workspace/export` + `rc-tunnel expose --port 8765` 暴露 `weights.pt` / `train_state.pt`（symlink 到 run）；本机 `tools/amd_fetch.py` 下载到 `runs/amd_checkpoints/<step>/`，用 torch 校验 step/ascension/参数数并写 `runs/amd_monitor.log`。已成功下载 2,097,152 和 3,145,728 两个 checkpoint（tunnel 约 1–2.5 MB/s）。`log.jsonl` 由定时任务通过 Jupyter contents API 读取。Cron `automation-1a6d6ffc-d734-464f-a642-9246724d4a5f`，每 20 分钟、最多 15 次。
 
 ## 2. 当前状态
 
-- **AMD Radeon Cloud A0 训练在跑**（2026-12-06 14:52 起）：实例 `rgapi-one-click-52003-7b053882`（W7900D 48 GB × 16 核，ROCm 7.2.4 / PyTorch 2.10.0），60M 步、A0 训练、每 2M 步评估 A0/A20、micro 1024；前两轮 3,831 / 4,033 步/秒，峰值 4.16 GB。8 小时自动销毁（22:45），剩 10 积分，`/workspace` 持久化。详见 1.13。
+- **AMD Radeon Cloud A0 训练在跑**（2026-12-06 14:52 起）：实例 `rgapi-one-click-52003-7b053882`（W7900D 48 GB × 16 核，ROCm 7.2.4 / PyTorch 2.10.0），60M 步。带图在 2.1M 评估时 HIP 崩溃，改为 `--no-graphs --micro 4096 --token-budget 393216` 后从 1,048,576 续训到 4.19M：3,843–4,105 步/秒、峰值 9.37 GB；3.145M 评估 A0 9.82/11.13、A20 6.69/6.93，胜率 0。8 小时自动销毁（22:45），剩 10 积分，`/workspace` 持久化。每 20 分钟用 `tools/amd_fetch.py` 下载 checkpoint 到 `runs/amd_checkpoints/`。详见 1.13。
 - **本机 A0 训练也在跑**：`runs/silent_a0`，已过 ~10M 步，`--micro 256 --mem-cap 0.8` 后约 1,200–1,900 步/秒；可作为 AMD 的对照，也可随时 STOP 把机器让给 Unity。当前是狂暴模式（140 W）+ 核显；A20 基准 2,605–2,640 / update 41 s；狂暴相对游戏模式（文档 2,511 / 42.4 s）只快 4–5%，训练功耗 59–76 W、温度到 87 °C，未触及 140 W 上限，**没有为速度开狂暴的必要，游戏模式足够；在意温度/噪音可切回游戏模式，速度基本不变**。之前办公模式 + 独显直连下 A0 只有 780–835 步/秒。
 - **A0 → A20 衔接已验证**（详见 1.12）：新 out 用 `--init runs/silent_a0/weights.pt --ascension 20`（推荐，配 `--lr 0.0001`）；或同一 out `--resume --ascension 20`（保留优化器状态）。`--resume` 不带 `--ascension` 时沿用存档里的档位。
 - 第一次 A20 基线（完整 token 路径，3.54M 步，未存盘）日志在 `runs/silent_a20_tree_k4_attempt1_dense/`；2.1M 步评估：采样 6.89 层 / 贪心 6.97 层，胜率 0。

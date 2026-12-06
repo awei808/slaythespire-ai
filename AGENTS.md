@@ -32,6 +32,7 @@ cp build/core/sts_env*.pyd build/core/sts_replay.exe build/core/sts_env_check.ex
 | `sts-lightspeed-toolkit/examples/silent_a20/` | 静默 Transformer agent + config + play.py + 训练器（`train.py`、`tree.py`、`rollout.py`、`ppo.py`） |
 | `sts-lightspeed-toolkit/verify/` | 回放校验工具；`fork_check.py` 是存读档分叉的不变量检查 |
 | `sts-lightspeed-toolkit/runs/` | 训练与评估输出（`silent_a0/` 是当前 A0 课程训练；`silent_a20/` 是待启动的 A20 阶段） |
+| `sts-lightspeed-toolkit/tools/` | AMD checkpoint 下载/监控脚本（`amd_fetch.py`） |
 | `.git-backup/` | 合并前 toolkit / sim 的 `.git` 与 bundle（**不要删**，已 gitignore） |
 | `sts-lightspeed-toolkit/oracle/recorder/` | 真机记录器 mod（含 `Trace.java`） |
 | `decompile/` | CFR 反编译产物与对拍脚本 |
@@ -109,13 +110,13 @@ touch runs/silent_a0/STOP     # 它在当前 iteration 做完后存盘退出（�
 - **Linux 构建**：`sts_core` 必须开 `POSITION_INDEPENDENT_CODE`（`sim/CMakeLists.txt` 已设），否则静态库链进 `sts_env.so` 会报 `relocation R_X86_64_TPOFF32 ... recompile with -fPIC`；MSVC 忽略该属性，Windows 二进制不变（重编 `ninja: no work to do`），存档仍 `reproduces: yes`。GCC 11.4 / Python 3.11 / pybind11 2.13.6 已在魔搭 8 核 CPU 实例验证通过，验证包 `pack/sts_linux_check.tar.gz`。
 - 默认 `config.json` **没有血量奖励**（`r_hp` 缺省 0），也没有时间成本（`r_step=0`）：防御倾向不是血奖励造成的。奖励变体在 `config_shaped.json`（按幕权重 + 回合成本，`r_turn = 20 * r_step` 即一回合=20步），用 `--config` 跑，默认行为不变。
 - **A0/A20 的 obs（1761 维）与 mask（146 个动作）形状完全一致**，ascension 只是 obs 里的一个数值：A0 权重可直接 `--init` 到 A20；`--resume` 不带 `--ascension` 时沿用存档里的 ascension。`StsVecEnv` 的 ascension 是整批共用的构造参数，同一进程内混合 A0/A20 需要改核心，目前没做。
-- **AMD Radeon Cloud**：W7900D 实际 **48 GB**（平台标 55 GB），ROCm 7.2.4 / PyTorch 2.10.0；hipGraph 可用，A20 基准 4,147–4,196 步/秒（本机狂暴 2,605–2,640），48 GB 不再有 8 GB OOM。接入用 Edge Bridge + Jupyter 的 `api/contents`/`api/terminals` API；`/workspace` 持久化。详见 `PROGRESS.md` 1.13。
+- **AMD Radeon Cloud**：W7900D 实际 **48 GB**（平台标 55 GB），ROCm 7.2.4 / PyTorch 2.10.0；hipGraph 能捕获但长跑后评估会 HIP `unspecified launch failure`，**AMD 训练用 `--no-graphs --micro 4096 --token-budget 393216`**（基准 4,078–4,315 步/秒、峰值 8.4–9.4 GB，本机狂暴 2,605–2,640）。48 GB 不再有 8 GB OOM。接入用 Edge Bridge + Jupyter 的 `api/contents`/`api/terminals`，下载用 `tools/amd_fetch.py` + rc-tunnel；`/workspace` 持久化。详见 `PROGRESS.md` 1.13。
 - 本机显卡实为 **RTX 4060 Laptop 8 GB**（不是 4070）。同款 4-iteration A20 基准：**游戏模式 + 独显直连 2,511 步/秒 / 42.4 s**（文档记录）；**办公模式 + 独显直连 873–891 步/秒 / 128–130 s**；**狂暴模式 + 关闭独显直连 2,605–2,640 步/秒 / 41 s**（2026-12-06 13:07 重测）。狂暴相对游戏只快 4–5%；训练时 GPU 实际功耗 59–76 W，未接近 140 W 上限（也基本没超过游戏模式的 80 W），瓶颈是 CPU 发射/overhead，不是 GPU 功耗——**不必为速度开狂暴模式，游戏模式足够**；关闭独显直连/关后台/重启对显存的收益更直接。AMD W7900D（48 GB，gfx1100）能跑（纯 ATen，无自定义 kernel；ROCm 6.0–7.2 支持 gfx1100、bf16、hipGraph），但峰值只约本机 1.9×，负载是 overhead-bound，**不值得为速度迁移**；48 GB 只对 micro 2048/4096 有意义。详见 `PROGRESS.md` 1.11/1.12。
 
 ## 当前状态
 
 - 仓库已合并为单一根仓库（2026-12-06）：toolkit 与 sim 的嵌套 `.git` 备份在 `.git-backup/`，根仓库跟踪全部源码；`core_version()` 改读 `sim/CORE_VERSION`，仍返回 `f456349+dirty`。
 - **本机 A0 训练**：`runs/silent_a0`，已过 ~10M 步；`--micro 256 --mem-cap 0.8`，约 1,200–1,900 步/秒。第一次 A20 基线（完整 token 路径，3.54M 步，未存盘）日志在 `runs/silent_a20_tree_k4_attempt1_dense/`。
-- **AMD Radeon Cloud A0（当前主训练）**：实例 `rgapi-one-click-52003-7b053882`（W7900D 48 GB × 16 核，ROCm 7.2.4 / PyTorch 2.10.0），60M 步；前两轮 3,831/4,033 步/秒、micro 1024、峰值 4.16 GB；8h 自动销毁（22:45），剩 10 积分，`/workspace` 持久化。详见 `PROGRESS.md` 1.13。
+- **AMD Radeon Cloud A0（当前主训练）**：实例 `rgapi-one-click-52003-7b053882`（W7900D 48 GB × 16 核，ROCm 7.2.4 / PyTorch 2.10.0），60M 步。带图在 2.1M 评估时 HIP 崩溃；改为 `--no-graphs --micro 4096 --token-budget 393216` 后从 1,048,576 续训到 4.19M：3,843–4,105 步/秒、峰值 9.37 GB；3.145M 评估 A0 9.82/11.13、A20 6.69/6.93。8h 自动销毁（22:45），剩 10 积分，`/workspace` 持久化；每 20 分钟用 `tools/amd_fetch.py` 下载 checkpoint 到 `runs/amd_checkpoints/`。详见 `PROGRESS.md` 1.13。
 - 本机 2026-12-06 13:04 重启后是狂暴模式（140 W）+ 独显直连关闭：A20 基准 2,605–2,640 步/秒、update 41 s；游戏模式 + 独显直连的记录是 2,511 / 42.4 s，狂暴只快 4–5%；训练功耗 59–76 W，**不必为速度开狂暴，游戏模式足够**。A0 用 `--micro 256 --mem-cap 0.8` 避免 8 GB OOM。
 - 树状复用是样本效率手段，不提速（结构性原因见 `PROGRESS.md` 1.8）；它是否加快涌现需要 `--tree-k 1` 对照。紧凑 token + CUDA Graphs 是精确优化（约 2.4 倍于最初的完整路径），已验证逐位等价。
