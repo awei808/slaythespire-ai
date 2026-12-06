@@ -109,11 +109,11 @@ touch runs/silent_a0/STOP     # 它在当前 iteration 做完后存盘退出（�
 - **Linux 构建**：`sts_core` 必须开 `POSITION_INDEPENDENT_CODE`（`sim/CMakeLists.txt` 已设），否则静态库链进 `sts_env.so` 会报 `relocation R_X86_64_TPOFF32 ... recompile with -fPIC`；MSVC 忽略该属性，Windows 二进制不变（重编 `ninja: no work to do`），存档仍 `reproduces: yes`。GCC 11.4 / Python 3.11 / pybind11 2.13.6 已在魔搭 8 核 CPU 实例验证通过，验证包 `pack/sts_linux_check.tar.gz`。
 - 默认 `config.json` **没有血量奖励**（`r_hp` 缺省 0），也没有时间成本（`r_step=0`）：防御倾向不是血奖励造成的。奖励变体在 `config_shaped.json`（按幕权重 + 回合成本，`r_turn = 20 * r_step` 即一回合=20步），用 `--config` 跑，默认行为不变。
 - **A0/A20 的 obs（1761 维）与 mask（146 个动作）形状完全一致**，ascension 只是 obs 里的一个数值：A0 权重可直接 `--init` 到 A20；`--resume` 不带 `--ascension` 时沿用存档里的 ascension。`StsVecEnv` 的 ascension 是整批共用的构造参数，同一进程内混合 A0/A20 需要改核心，目前没做。
-- 本机显卡实为 **RTX 4060 Laptop 8 GB**（`nvidia-smi`；不是 4070），当前功耗上限 80 W（最大 140 W）。桌面负载下同款 4-iteration 基准只有 ~1,024 步/秒（update 128 s），独占记录 2,511（42.4 s）；开跑前在重启 + 性能模式 + 关后台后重测。AMD W7900D（48 GB，gfx1100）能跑（纯 ATen，无自定义 kernel；ROCm 6.0–7.2 支持 gfx1100、bf16、hipGraph），但峰值只约本机 1.9×，负载是 overhead-bound，**不值得为速度迁移**；48 GB 只对 micro 2048/4096 有意义。详见 `PROGRESS.md` 1.11。
+- 本机显卡实为 **RTX 4060 Laptop 8 GB**（不是 4070）。2026-12-06 13:07 重启到狂暴模式（功耗上限 140 W）并关闭独显直连后，同款 4-iteration A20 基准为 **2,605–2,640 步/秒、update 41 s**（micro 512、峰值 2.88 GB），略快于文档的 2,511 / 42.4 s；之前在游戏模式 80 W + 独显直连下只有 873–891 步/秒（update 128 s）。AMD W7900D（48 GB，gfx1100）能跑（纯 ATen，无自定义 kernel；ROCm 6.0–7.2 支持 gfx1100、bf16、hipGraph），但峰值只约本机 1.9×，负载是 overhead-bound，**不值得为速度迁移**；48 GB 只对 micro 2048/4096 有意义。详见 `PROGRESS.md` 1.11/1.12。
 
 ## 当前状态
 
 - 仓库已合并为单一根仓库（2026-12-06）：toolkit 与 sim 的嵌套 `.git` 备份在 `.git-backup/`，根仓库跟踪全部源码；`core_version()` 改读 `sim/CORE_VERSION`，仍返回 `f456349+dirty`。
 - **当前在跑 A0 课程训练**：`runs/silent_a0`，已从 262,144 步续训到 30M，每 2M 步同时评估 A0/A20。第一次 A20 基线（完整 token 路径，3.54M 步，未存盘）日志在 `runs/silent_a20_tree_k4_attempt1_dense/`。
-- 当前机器未开性能模式、GPU 功耗上限被锁、独显直连未关：A0 训练实测约 780–835 步/秒、micro 512、显存 7.59/8 GB，属预期（与 `PROGRESS.md` 1.11/1.12 的桌面负载基准同量级）。功能验证优先，不据此调参；要提速再切性能模式/核显/关后台后重测。
+- 2026-12-06 13:04 重启后已切狂暴模式（140 W）并关闭独显直连：A20 基准 **2,605–2,640 步/秒、update 41 s**，A0 训练按此速率约 3.2 小时跑完 30M。之前 80 W + 独显直连下只有 780–835 步/秒（update 136–145 s），属当时的预期。
 - 树状复用是样本效率手段，不提速（结构性原因见 `PROGRESS.md` 1.8）；它是否加快涌现需要 `--tree-k 1` 对照。紧凑 token + CUDA Graphs 是精确优化（约 2.4 倍于最初的完整路径），已验证逐位等价。
