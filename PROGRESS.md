@@ -1,0 +1,260 @@
+# 项目进度记录：静默猎手 A20 Transformer Agent
+
+最后更新：2026-12-05 22:15
+
+## 0. 目标与约束（用户口径）
+
+- 在当前工作区训练一个打《杀戮尖塔 1》**静默猎手、进阶 20** 的 AI。
+- 模型用 **set/pointer 式 Transformer**（可用变体），不用 GPT 式自回归。
+- 训练环境为**无头无动画模拟器**；允许改模拟器源码。
+- 允许树状差分数据（SL 存读档分叉）与有条件的小范围合理开挂，但必须能说清 L0（纯公开信息）/L2（确定化搜索）/L3（oracle 上界）的差别。
+- **两周内出成果**，全程 AI 高强度参与，工期按 AI 辅助压缩，不按人工估算。
+- 塔1 vs 塔2 的对比**不归本项目管**，已砍掉。
+- 用户明确反感“AlphaDefect 式诡异抓牌/战斗”，关注可解释与保真。
+
+## 1. 已完成
+
+### 1.1 环境与构建
+
+| 项 | 结果 |
+|---|---|
+| 仓库 | `D:/slaythespire-ai/sts-lightspeed-toolkit`（bpblakely fork，全角色 A0–A20） |
+| Python | 3.12 venv 可用。需 `pybind11` 升到 **v2.13.6**（fork 锁的旧版不认 3.12 的 `_frame/_ts`）+ 装 `setuptools`（distutils shim） |
+| 编译器 | 独立 VS 生成器找不到，改用 **Ninja + MSVC 14.51** 手动设 `INCLUDE/LIB/PATH` |
+| 产物 | `build/core/sts_env.cp312-win_amd64.pyd`、`sts_replay.exe`、`sts_env_check.exe`、`sts_bench.exe`，都复制到 `build/core/Release/` |
+| Python 导入 | `.venv/Lib/site-packages/sts_lightspeed_toolkit.pth` 写入 `bindings/` 与仓库根，**必须用正斜杠** |
+| 包 | torch 2.9.1+cu126（阿里云镜像）、numpy、cmake、ninja |
+| 自检 | `check 200 20 silent` OK；`control 20` 故意注入泄漏被抓到 |
+| 吞吐 | 环境 1,495,259 步/秒（16 线程）；VecEnv n=256 约 398k 步/秒；GPU 策略推理 279k 决策/秒（batch 8192） |
+
+### 1.2 反编译与静态对拍
+
+- CFR 0.152 反编译 `desktop-1.0.jar`（V2.3.4）：`decompile/out/`（518 类：75 张静默卡 + powers + actions）、`decompile/full_out/`（遗物/能力/事件）、`decompile/core_out/`（核心结算类）。
+- `decompile/compare_cards.py`：**75/75 张静默卡**费用、类型、稀有度、目标、基础伤害（含升级）零差异；75 张卡在 `BattleContext.cpp` 全部有实现分支。
+- 机制抽查一致：致命毒药 5/7、刀刃之舞 3/4、爆发 1/2、计划妥当 1/2、夜魇 3、余像 1、千刀万剐 1/2、幽灵形态 2/3、计算赌博升级后取消消耗、华丽收场抽牌堆为空条件、催化剂 2/3 倍。
+
+### 1.3 真机回放：抓到并修复 Neow bug
+
+- 第一局静默 A20 第 3 步（Neow）DIFF：真机 HP 44，模拟器 35。
+- 根因 `sim/src/game/GameContext.cpp:2345`：写成 `curHp = curHp / 10 * 7`（保留 70%，59→35）；真机是 `curHp -= curHp / 10 * 3`（59→44）。已改为后者并重编译。
+- 修复后用新模拟器重新生成存档，回放结果：
+
+| 对局 | 结果 |
+|---|---|
+| Defect A20，16 层 | exact，169 步，0 DIFF |
+| Silent A20，13 层 | exact，105 步，0 DIFF |
+| Silent A20，11 层 | exact，85 步，0 DIFF |
+| Silent A20，10 层 | exact，81 步，0 DIFF |
+
+- 覆盖 Neow、战斗、手牌选择、战斗/卡牌奖励、地图、事件、商店、篝火、Boss。
+- **旧存档全部作废**（核心改了对不上），必须用修复后的模拟器重新生成。
+
+### 1.4 静默 Transformer Agent
+
+`examples/silent_a20/`：
+
+- `agent.py`：复制 Defect 版，`trunk()` 换成 4 层 pre-norm Transformer（d=256，4 头，GELU FFN，约 4.32M 参数）。保留 `PlayHead`（手牌×目标）、`PotionHead`、`DeckAttention`。策略/价值从 CLS 出。
+- `config.json`：`character: silent`、`ascension: 20`、`transformer: true`、`n_layers: 4`。
+- `play.py`：评估脚本，无 `weights.pt` 时跑随机初始化模型。
+- 性能修正：`dist_value` 共享主干只跑一遍；token 从 131 压到 75；AMP bf16；修掉打分头 float32/bf16 混用。
+- 实测：模型单次前向 batch 1024 AMP 11.4k 决策/秒；端到端 n=1024 5.3k 步/秒；n=256 2.5k 步/秒。GPU 25W、2.5GHz，无降频。
+
+### 1.5 事件/遗物/buff-debuff 审查
+
+报告：`audit/sim_audit_2026-12-05.md`
+
+- 清单完整：遗物 181/181、事件 51/51（内部 ID 与显示名不同，已逐个映射）、玩家能力 87 + 怪物能力 43。
+- 抽样核对：11 个按最大生命扣血的事件（取整方式逐一对应 `ROUND/CEIL/FLOOR`）、18 个遗物、14 个能力，数值/伤害类型/触发条件全部一致。
+- **曾误判“能力求值顺序存在系统性偏差”，已被用户实测证伪并更正**：`ApplyPowerAction.update()` 在 `powers.add` 后有 `Collections.sort(powers)`，按 `AbstractPower.priority` 升序（默认 5，钢笔尖/双倍 6，脆弱 10，无实体 75，虚弱 99）。加法项永远先于乘法项，模拟器写死的顺序恰好一致。真机实测：中和 3 伤、生存者 7 格挡、小刀 16 伤，三组都与模拟器一致。**不需要改状态容器。**
+- 剩余边角：遗物列表不排序，独立效果无影响；`BattleContext.cpp:2555` 的 `// todo order of relics` 只在有交互的遗物组合上可能出问题。
+
+### 1.6 回放速度与动作队列追踪
+
+- 实测：105 步回放，`--delay 0.4` 约 68 s，`--delay 0` 101 s；启动约 17 s（资源加载），其余是动作时长。Fast Mode **已经开着**（`profiles/unlocked/preferences/STSGameplaySettings`）。
+- “启动原版”不可行：CommunicationMod 是唯一指令通道，必须 ModTheSpire + BaseMod + CommunicationMod；现在也只加载这三个 jar，Workshop 的 6 个 item 只是被扫描。
+- `replay.py` 的 `--delay` 默认已改为 0（看回放时显式传 `--delay 0.5`）。
+- 新增 `oracle/recorder/src/stsrecorder/Trace.java`：挂 `GameActionManager` 的 `addToBottom/addToTop/addToTurnStart/addToNextCombat`，设 `STS_TRACE=<path>` 才写文件，输出 `seq / B|T|S|N / ActionClass / target / amount / power | base out type`。实测一局 81 步写 376 行、33 条伤害动作，回放仍 `exact 81 / 0 diff`。
+- 结论：动画不影响顺序；真正会吞结算的是 `clearPostCombatActions` 和死亡中断，属于逻辑，必须建模。
+
+### 1.7 树状差分训练器（PPO + 存读档分叉）
+
+文件都在 `examples/silent_a20/`：
+
+| 文件 | 内容 |
+|---|---|
+| `train.py` | 主循环：命令行、评估、日志、存盘、续训、防睡眠 |
+| `tree.py` | 分叉计划：分组、组龄、节点 id |
+| `rollout.py` | 采样（`collect`）与回报计算（`returns`） |
+| `ppo.py` | PPO 更新（`update`）与自检（`selftest`） |
+
+**分叉规则。** 2048 个 slot 按 `--tree-k 4` 分成 512 组。某组距上次分叉满 `--tree-every 16` 步，且随机选出的幸存者正处在“至少 2 个合法动作”的状态时，把幸存者整份拷贝进组内其余 3 个 slot。幸存者所在的线是普通的 on-policy 轨迹，其余成员是它 的分支；组内还有活着的成员时只从活的里面选幸存者，整条线都死了才由任意成员开新线。
+
+**三个机制。**
+
+1. **前缀缓存**：`VecEnv.fork` 直接拷贝共享前缀末端的状态（含 RNG），前缀只模拟一次。同一“节点”（同一血统、分叉后动作序列相同）的 slot 共用一次前向。
+2. **兄弟差分**：分叉节点上，K 个分支给出同一状态的 K 个 λ-回报。动作优势 = 本分支回报 − 基线，基线 =（prior × 评论家价值 + 其它分支回报之和）/（prior + K − 1），默认 prior = 1；价值目标 = K 个回报的均值。优势沿 GAE 递推回传到幸存者的主干。
+3. **剪断**：被下一次分叉覆盖的分支，样本保留，从它末状态的价值自举。
+
+**原生改动（只动绑定层，不动模拟核心）。** `sim/bindings/sts_env.cpp` 新增 `VecEnv.fork(src, dst)`；`bindings/sts_rl/vec.py` 与 `sim/docs/env.md` 同步。旧存档不受影响：`runs/silent_fixed` 的对局重编译后重放仍是 `reproduces: yes`。
+
+**检查。**
+
+- `verify/fork_check.py`：拷贝逐字节一致、拷贝之间独立、坏调用被拒；**分叉出的完整对局仅凭 `(seed, actions)` 精确重放**；1536 个 slot 分叉耗时 13.3 ms。
+- `train.py --selftest`：GAE 对拍定义 `A_t = Σ (γλ)^l δ_{t+l}`（直接求和，不走递归）、兄弟差分对拍定义、分叉计划的性质。
+- 冷路径：`max_steps` 截断的自举、`--resume` 续训（日志里 iteration 步数连续）。
+
+**自检抓到的 bug（都已修）。**
+
+1. 对局自然结束时 `cont` 没置 0，GAE 跨局泄漏。
+2. 优势写成了 `δ + 2f`：`G − V` 里已经含了一个 `γλ·A_next`。实现和参考实现当时用的是同一个错公式，所以没抓到；改成不依赖递归的直接求和后才暴露。
+3. `ro.coh` / `ro.cut` 在迭代之间不清零，残留标记累积。是从日志发现的：分叉样本占比按理应稳定在约 6.5%，却在涨到 22%。
+4. `RunningNorm` 在采样途中每个 tick 更新，旧 logp 与更新阶段的 logp 用了不同的归一化统计量，`|Δlogp|` 均值 0.0017 / p99 0.015 / 最大 0.041。改为一个 iteration 更新完之后才更新统计量：降到 0.00017 / 0.0046 / 0.013。剩下的是 bf16 舍入底（同精度换批次 0.0002），不需要给输出头单独开 fp32。
+
+**实测（2048 envs × 64 步，minibatch 8192）。**
+
+| 项 | micro 1024（采用） | micro 2048 |
+|---|---|---|
+| 吞吐 | 约 1,030 步/秒 | 约 1,120 步/秒 |
+| 采样 / 更新 | 12.5 s / 115 s | 13.3 s / 103 s |
+| 显存峰值 | 3.22 GB | 6.34 GB（实际占用 7.4 / 8 GB） |
+
+- 更新占约 90% 的时间，是算力瓶颈；更新阶段 GPU 83–88 °C、频率在 1.9–2.55 GHz 波动，已到热降频边缘。
+- 前缀共享省下约 3–4% 的前向；分叉样本占全部样本的 6.2%（即 1/16）。
+- 50M 约 13.5 小时，100M 约 27 小时。原计划写的“3–6 小时”只够采样，不含更新。
+- 上游 `README.md:71` 写明训练脚本不包含，全仓库没有任何 `train*.py`，只有一份训练好的 Defect 权重。超参照 `defect_a20/config.json` 逐项抄，除了 `n_envs`（上游 4096，这里 2048）。`start_share / start_max / thin_share` 已补进 `config.json`。`free_rewards / free_plays / turn_time` 三个键只出现在 Defect 配置里，没有任何代码读取，含义未知，未实现。
+
+### 1.8 训练速度：空 token、CPU 发射与显存
+
+**树状分叉不提速，这是结构性的。** 每个 slot 每个 tick 仍走一步，样本数和每个样本的计算量都不因分叉减少；前缀缓存能省的只是“把共享前缀重算一遍”，而分支是状态拷贝，前缀本来就只打一遍，相对普通 PPO 没有东西可省（实测同状态共用前向省 3.5% 的采样前向，采样只占总时间 10–16%）；90% 的时间在 PPO 更新，更新阶段每个样本独立计算。LLM 的前缀缓存靠因果注意力下的 KV 复用，set/pointer Transformer 没有这个东西。树针对的是样本效率，有没有加快涌现要靠 `--tree-k 1` 对照。
+
+**空闲有两种。**
+
+| | 大小 | 来源 | 处理 |
+|---|---|---|---|
+| 看不见的：空 token | 真实状态平均只有约 15 个有效 token（第一幕）/ 30–50（后期），模型固定算 75 个 | 遗物 32 槽、选项 16 槽、手牌 10 槽等大部分是空的；能力是数值列，不占 token | 已处理：`--compact` |
+| 看得见的：CPU 发射 | 完整路径下更新阶段 GPU 约 22% 的时间没有 kernel 在跑；一个 1024 样本的 micro-batch，CPU 发射算子约 155 ms | Python/调度器逐算子发射 + 模型里 5 处 `nonzero` 同步点 + WDDM 下每次 CUDA 调用更贵 | 未处理：静态形状 + CUDA Graphs / torch.compile 可再快 1.3–1.8 倍，见下 |
+
+**`--compact`（精确优化，已采用）。** `TokenTransformer.forward(keep=...)` 把每组 token 截到该批最长，空位本来就被注意力屏蔽、输出也从不读取，所以结果不变。验证：`verify/compact_check.py`（18,514 个存档真实状态，fp32 最大差 1e-6；故意切错时差异是它的 3000 倍）。更新时把相似状态排进同一个 minibatch（`batch_key`），重状态自然聚在一起。
+
+| 完整训练流程（2048 envs × 64 步，独占 GPU） | 步/秒 | 更新耗时 | 显存峰值 |
+|---|---|---|---|
+| 完整 token 路径（第一次尝试） | 1,030–1,110 | 105–115 s | 3.22 GB |
+| **紧凑路径，micro 2048** | **2,050** | **53 s** | **3.87 GB** |
+
+- 第一个 iteration 的 PPO 统计量与完整路径逐位一致（熵 1.33、KL 0.0080、clip 13.0%），样本完全相同。
+- 隔离微基准（前向+反向，每 1024 样本）：完整路径 micro 1024 约 285 ms；紧凑+相似批次 micro 1024 约 143 ms（2.0 倍）、micro 2048 约 113 ms（2.5 倍）。采样阶段（只前向）快 1.4–2.0 倍。
+
+**显存预案（后期 20+ 遗物时）。**
+
+- 增长的只有遗物 token（最多 32 个）。后期一个状态约 50 token，带手牌选择界面约 66；显存约等于 40–52 KB × 样本数 × token 数。
+- **按 token 预算切 micro-batch**：`--token-budget`（默认 98,304 样本×token）。状态轻时 2,048 个一批，重时自动减少（66 token 时 1,489 个一批），显存基本恒定在 4 GB 左右。优化器步长按 minibatch 算，数学不变。
+- **进程显存上限**：`--mem-cap`（默认 0.75）通过 `torch.cuda.set_per_process_memory_fraction` 生效，超限时 PyTorch 真的抛 OOM，现有保护把 micro 减半重试。这一条很关键：**这块卡的驱动默认在显存不足时借用系统内存**（micro 4096 的测试里峰值报到 12.48 GB，8 GB 卡没报错，速度掉到 1/7），没有上限就会悄悄变慢而不是报错。已实测：完整路径 micro 2048 撞上限 → 自动降到 1024 跑完。
+- 重启退出独显直连后，显示不占 dGPU，预算更宽裕。
+
+**下一步的大头是 CPU 发射开销（已处理，见下）。** 紧凑路径之后，GPU 在更新阶段只有约 70–81% 的时间有 kernel 在跑，其余在等 CPU 发射；一个 micro-batch 的 CPU 发射时间约 155 ms，与 GPU 计算时间同量级。
+
+**静态形状 + CUDA Graphs（已采用，`--compact` 时默认开启）。** 两步，实测把两个假设都筛了一遍：
+
+| 步骤 | 每 1024 样本（49 token 布局，独占 GPU） | 相对 |
+|---|---|---|
+| 紧凑路径，逐算子发射 | 208 ms | 1.00× |
+| 静态形状（去掉 5 处 `nonzero` 同步），仍逐算子 | 203 ms | 1.03× |
+| **静态形状 + CUDA Graph** | **167 ms** | **1.24×** |
+
+**同步点本身几乎不花钱**（3%）——原先“同步让 GPU 空转”的判断是错的，瓶颈就是逐算子发射，只有图能消掉。完整流程：**2,050 → 2,511 步/秒**，更新 53 → 42.4 s，显存峰值 3.87 → 2.88 GB（micro 1024）。100M 约 11.1 小时。
+
+实现上踩过的坑（都在代码注释里）：
+
+- 模型里新增一套并行的静态实现（`ObsEncoder/TokenTransformer/PlayHead/PotionHead/DeckAttention.forward_static`、`EmbedAgent.dist_value_static`、`StaticPolicy`），逐位对拍 `verify/static_check.py`：fp32 最大差 6–7e-7，bf16 约 9e-3（和紧凑路径同量级噪声），少一个槽位时差异是它的 49 万倍。
+- **不能用 CPU 列表做索引**：`q[:, self.global_num]` 每次调用都会同步拷贝一次，捕获期间直接报错。改成非持久缓冲区（`register_buffer(..., persistent=False)`，不进 state_dict）再 `index_select`。
+- `make_graphed_callables(..., allow_unused_input=True)`：无选项的布局根本不跑 `DeckAttention`，它的参数在图里未被使用，否则捕获失败（未用参数得零梯度，和 `.grad is None` 被 Adam 跳过基本等价）。
+- `RunningNorm.update` 改成完全原地（`copy_`/`fill_`）：捕获的图持有缓冲区的地址，重新绑定的张量会让图读到旧值。
+- 图管理器 `graphs.py`：每种（批大小, token 布局）一张图，共用一个显存池；懒捕获，上限 12 张，超出后用“能装下的最小布局”兜底（多出的槽位是空的，输出不变）。布局先经 `quantize` 量化，避免形状组合爆炸。
+- 未用图时的路径保持原样（`--no-graphs`），`play.py` 的完整路径不受影响（实测 20 局正常）。
+
+**现在的瓶颈**：更新阶段约 108 µs/样本（31 token），已与纯 GPU 时间吻合。再往上只有两条路——更大的批（显存不够，2048 实测会溢出到系统内存变慢）或 kernel 融合（torch.compile + Triton，Windows 上是第三方轮子，见下文的取舍）。
+
+**存盘与停止。** 权重每 1M 步存盘（约 70 MB），每 10M 步留一份里程碑；后台进程收不到 Ctrl+C（实测），停止靠 `--out` 目录里的 `STOP` 文件，它在当前 iteration 结束后存盘退出。
+
+### 1.9 Linux 构建与跨平台确定性（魔搭 8 核 32G CPU 实例）
+
+目的：确认模拟器和训练代码不依赖 Windows，为以后租 Linux GPU 做准备。打包了 `pack/sts_linux_check.tar.gz`（762 KB：裁剪的 `sim/`、`bindings/sts_rl`、`examples/silent_a20`、`verify/fork_check.py`、4 个 Windows 上录的存档、`linux_check.sh`），先在 Windows 上用同一棵裁剪树从零编译，确认包不缺文件。
+
+2026-12-06 在魔搭免费 CPU Notebook（GCC 11.4.0 / Python 3.11.11 / pybind11 2.13.6 / 8 核 32 GB）上：
+
+- 构建通过（Ninja Release，`-flto` 的 serial LTRANS 只是警告）；`sts_env_check check 20 20 silent` 的确定性/槽位复用/克隆/线程一致性全部 OK。
+- `python -m sts_rl.check_env`：标量=批量、克隆、四角色混合批 OK；`n=256` 时 threads=8 是 527k steps/s，threads=16 反而 454k（8 核上超订阅变慢，和 Windows 同规律）。
+- **4 个 Windows 上录的存档在 Linux 上重放逐字段一致（`reproduces: yes`）**：同一 seed + actions 在两平台给出同一结局，跨平台确定性成立。
+- `verify/fork_check.py` 全过；fork 1536 个 slot 8.1 ms。
+- 唯一要改的是 `sim/CMakeLists.txt`：`sts_core` 开 `POSITION_INDEPENDENT_CODE`。Linux 下它被链进 `sts_env.so`，没有 PIC 会报 `relocation R_X86_64_TPOFF32 ... recompile with -fPIC`；MSVC 忽略该属性，Windows 重编是 `ninja: no work to do`，二进制逐位不变，存档仍 `reproduces: yes`。
+- 局限：实例是 CPU，`--compact` 的 CUDA Graphs 路径没跑；以后租 NVIDIA GPU 时在 Linux 上再确认一次图捕获（API 相同，预期无差异）。`linux_check.sh --with-torch` 可在 CPU 上跑 agent 自检与 8K 步冒烟（本次未跑）。
+
+### 1.10 奖励调度（实验准备，默认行为未改）
+
+**先纠正一个前提**：`config.json` 里没有 `r_hp` 键，血量奖励权重是 0；`r_step` 也是 0。所以“模型爱敲防御是因为血量奖励贯穿全程”在这套 trainer 上不成立——2M 步时的防御倾向更可能是价值函数只学会了“活着”，加上没有任何时间成本。想减少拖沓，直接杠杆是步数/回合数成本，不是减血奖励。
+
+新增的配置项（默认关闭，baseline 不变）：
+
+| 配置 | 含义 |
+|---|---|
+| `r_hp_by_act` / `r_floor_by_act` | 按幕的四段权重（act 1..4），设置后覆盖标量 `r_hp` / `r_floor` |
+| `r_turn` | 每个“结束回合”动作支付；`r_turn = 20 * r_step` 即“1 回合 = 20 步” |
+| `--config <path>` | 用变体配置跑 A/B，不动 `config.json` |
+
+`verify/reward_check.py` 覆盖：默认权重不变、按幕权重、回合成本只落在 end-turn 动作上、标量权重回退、win/loss 不受影响。
+
+变体 `config_shaped.json`：`r_floor_by_act=[0.10,0.15,0.20,0.25]`（后期每层更值钱）、`r_hp_by_act=[0.30,0.15,0.05,0]`（前期血、后期归零）、`r_step=-0.0005`、`r_turn=-0.01`。冒烟通过（2 个 iteration + 40 局贪心评估，floor 6.2）。
+
+注意两点：
+
+- 血奖励会**增强**防御倾向，和“少防御”的目标相反；如果对照的目标是防拖沓，先把 `r_hp_by_act` 设成 `[0,0,0,0]`，只开 step/turn。
+- 按幕层数权重把全程层数奖励从 5.5 提到 8.7，终端 `r_win=1.0` 相对更小；如果发现模型“只爬层不收尾”，同步提高 `r_win`。
+
+## 2. 当前状态
+
+- **训练已停**（2026-12-05 21:40，按用户要求，为独占 GPU 测试让路）。第一次尝试用的是完整 token 路径，跑到 27 个 iteration、3,538,944 步，**没有存盘**（后台进程收不到 Ctrl+C，第一个里程碑在 10M 步），权重丢失；日志与评估记录保留在 `runs/silent_a20_tree_k4_attempt1_dense/`。参考：2.1M 步时固定种子评估，采样 6.89 层（最大 16）、贪心 6.97 层，胜率 0，每局抓牌 2.9 / 3.5 张（跳过率 19% / 1%）。
+- **电脑待重启**（退出独显直连，把显示切到核显，给 dGPU 腾出显存）。重启后从头启动基线训练：
+
+  ```
+  python examples/silent_a20/train.py --steps 100000000 --out runs/silent_a20_tree_k4 \
+      --compact --micro 1024
+  ```
+
+  实测 2,511 步/秒，100M 约 11.1 小时，显存峰值 2.88 GB。`--compact` 默认开启 CUDA Graphs（首轮约 12 张图捕获，慢约 10 s；之后每张新布局再捕获一次；`--no-graphs` 关闭）。树参数默认 k=4、every=16、sib_prior=1；评估每 2M 步（固定种子 `run_seed(777, i)`、200 局、采样与贪心各一次、真实初始卡组）；权重每 1M 步存盘，每 10M 步留一份里程碑。
+- **停止方法**：在 `--out` 目录里放一个名为 `STOP` 的文件，它在当前 iteration 做完后存盘退出（后台进程收不到 Ctrl+C，这一点已实测）。意外断电/硬杀最多丢 1M 步（约 8 分钟）。
+- **看进度**：`tail -5 runs/silent_a20_tree_k4/train.log`；`log.jsonl` 里带 `"eval"` 的行是评估，带 `tokens`/`micro_min` 的是每轮更新实际承载的量。
+- 中断后续训：同一条命令加 `--resume`。
+- 训练进程运行期间用 `SetThreadExecutionState` 阻止空闲睡眠。本机接电源时的空闲睡眠超时是 2 小时，GPU 满载不算用户活动。这是进程级的，不改电源计划，进程退出即失效。
+- `sim/` git 状态 `f456349+dirty`，四处改动：**Neow 修复**（行为修复）、**pybind11 v2.13.6**（绑定层）、**`bindings/sts_env.cpp` 的 fork**（绑定层）、**`docs/env.md`**。重新 clone 后要重新应用，否则回放又会出现 Neow 差 9 血。
+- `build/recorder/stsrecorder.jar` 已重新编译并同步到 `truth/game/mods/stsrecorder.jar`，两者哈希一致，回放验证通过。
+- **Linux 构建已通**（2026-12-06，魔搭 8 核 32G CPU 实例）：GCC 11.4 / Python 3.11 / pybind11 2.13.6，`sts_env_check`、`sts_rl.check_env`、4 个 Windows 存档的 Linux 重放、fork 检查全部通过；唯一修复是 `sts_core` 加 PIC（见 1.9）。训练仍按计划在 Windows 上跑。
+
+## 3. 下一步
+
+1. **重启后启动基线训练**（命令见上）。到 50M 步时汇总一次评估，100M 结束时做最终汇总：从 `log.jsonl` 的评估行取 A20 胜率（打过第三幕 Boss）、平均层数、心脏击杀率，与上游 Defect（144M 步、平均 19.6 层、0 胜）对比。
+2. **真机回放回归**（需要 Steam 在跑）：`python -m sts_rl.report runs/silent_a20_tree_k4` 看抓牌和跳过率；从 `runs/` 抽 20 局 `python -m sts_rl.replay <run.json> --game`，DIFF 率 >1% 立即停下修 sim。
+3. **树状复用的对照实验**：`--tree-k 1` 跑同样步数。它是样本效率手段，不提速（原因见 1.8）；有没有加快涌现只有对照能回答。运行内代理指标是 `mse_v` 对 `mse_b`（分叉节点上评论家基线与兄弟基线的均方误差，目前兄弟基线约准 3 倍）。
+4. **可选：按战斗类型的差分间隔**（`--every-normal/--every-elite/--every-boss/--every-ooc`、`--start-gap`，已实现并测过，默认关闭）。用户的计划是普通战斗 1–3 次、精英 3–6 次、Boss 6–10 次；当前统一 16 步在后期长战斗里已接近这个范围。
+5. **可选：kernel 融合**（torch.compile + `triton-windows` 3.5.1.post2x，需与 torch 2.9.1 的 Triton 3.5 对齐）。现状已是纯 GPU 时间，融合能把每样本时间再压一些；代价是第三方轮子、重编译停顿与数值变化。未做。
+6. 关注抓牌：冒烟阶段贪心策略跳过率曾 100%，1.8M 步时训练对局已回到每局 2–3.5 张、跳过 1–19%。长期不回升再考虑奖励项。
+
+## 4. 关键路径速查
+
+| 用途 | 路径 |
+|---|---|
+| 模拟器源码 | `sts-lightspeed-toolkit/sim/` |
+| Python 环境 | `sts-lightspeed-toolkit/`（`bindings/sts_rl/`） |
+| 静默 Agent | `sts-lightspeed-toolkit/examples/silent_a20/` |
+| 审查报告 | `audit/sim_audit_2026-12-05.md` |
+| 卡牌对拍 | `decompile/compare_cards.py` |
+| 反编译产物 | `decompile/out/`、`decompile/full_out/`、`decompile/core_out/` |
+| 真机副本 | `truth/game/`，profile 在 `truth/profiles/` |
+| 动作追踪 | `D:/slaythespire-ai/trace.log`（由 `STS_TRACE` 指定） |
+| 训练器 | `sts-lightspeed-toolkit/examples/silent_a20/{train,tree,rollout,ppo}.py` |
+| 分叉检查 | `sts-lightspeed-toolkit/verify/fork_check.py` |
+| 紧凑 token 检查 | `sts-lightspeed-toolkit/verify/compact_check.py` |
+| 静态路径检查 | `sts-lightspeed-toolkit/verify/static_check.py` |
+| Linux 验证包 | `pack/sts_linux_check.tar.gz`（`bash sts_linux_check/linux_check.sh [--with-torch]`） |
+| CUDA 图管理器 | `sts-lightspeed-toolkit/examples/silent_a20/graphs.py` |
+| 第一次尝试（完整 token 路径，已停） | `sts-lightspeed-toolkit/runs/silent_a20_tree_k4_attempt1_dense/` |
+| 基线训练输出 | `sts-lightspeed-toolkit/runs/silent_a20_tree_k4/`（`train.log`、`log.jsonl`、`weights.pt`、`milestones/`） |

@@ -1,0 +1,17 @@
+# 嵌套源码仓库：sts-lightspeed-toolkit 与 sim 由各自的 git 管理
+/sts-lightspeed-toolkit/
+
+# 真机副本（约 544 MB，含游戏资源）
+/truth/
+
+# 反编译产物：只保留脚本，jar 与反编译目录不入库
+/decompile/*.jar
+/decompile/*/
+
+# Linux 验证包：保留压缩包，忽略解包目录
+/pack/linux_check/
+
+# 运行时产物
+trace.log
+__pycache__/
+*.pyc
