@@ -58,12 +58,12 @@ python -m oracle.build_recorder
 cp build/recorder/stsrecorder.jar truth/game/mods/stsrecorder.jar
 
 # 训练（PPO + 树状分叉 + 紧凑 token + CUDA Graphs）/ 续训 / 自检 / 冒烟
-# 当前：A0 课程训练（评估同时看 A0/A20，评估行带 asc）
-python examples/silent_a20/train.py --steps 30000000 --out runs/silent_a0 --ascension 0 --eval-ascensions 0,20 --compact --micro 1024
+# 当前：A0 课程训练（评估同时看 A0/A20，评估行带 asc；--micro 256 缩小 CUDA 图池，A0 必须）
+python examples/silent_a20/train.py --steps 30000000 --out runs/silent_a0 --ascension 0 --eval-ascensions 0,20 --compact --micro 256 --mem-cap 0.8
 # A0 达标后切 A20：从 A0 权重热启动（新 out，建议 --lr 0.0001 微调）
 python examples/silent_a20/train.py --steps 100000000 --out runs/silent_a20 --ascension 20 --eval-ascensions 0,20 --init runs/silent_a0/weights.pt --lr 0.0001 --compact --micro 1024
-# 同一 out 续训；--resume 不带 --ascension 时沿用存档里的 ascension
-python examples/silent_a20/train.py --resume --steps 30000000 --out runs/silent_a0 --compact --micro 1024
+# 同一 out 续训；A0 的 --micro 256 --mem-cap 0.8 必须带上，否则图池恢复 3.5 GB 会 OOM
+python examples/silent_a20/train.py --resume --steps 30000000 --out runs/silent_a0 --ascension 0 --eval-ascensions 0,20 --compact --micro 256 --mem-cap 0.8
 python examples/silent_a20/train.py --selftest
 python examples/silent_a20/train.py --smoke --ascension 0 --eval-ascensions 0,20 --eval-every 8192 --out runs/smoke_tree
 python examples/silent_a20/train.py --config examples/silent_a20/config_shaped.json --steps 20000000 --out runs/silent_a20_shaped --compact --micro 1024
