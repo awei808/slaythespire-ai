@@ -1,8 +1,9 @@
 """Play the Silent A20 agent and keep its runs.
 
-    python examples/silent_a20/play.py --runs 200 --out runs/silent_a20
+    python examples/silent_a20/play.py --weights runs/silent_a20/weights.pt --ascension 20 --runs 200 --out runs/silent_a20
 
-Without weights.pt this plays a freshly initialised model, which is only useful as a smoke test.
+Without weights.pt this plays a freshly initialised model, which is only useful as a smoke test. The ascension comes
+from weights.pt, then config.json; --ascension overrides both.
 """
 import argparse
 import json
@@ -26,6 +27,8 @@ def main():
     ap.add_argument("--n", type=int, default=64)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", default="runs/silent_a20")
+    ap.add_argument("--weights", default=str(HERE / "weights.pt"), help="weights.pt to play (default: next to play.py)")
+    ap.add_argument("--ascension", type=int, default=None, help="override the ascension saved in weights.pt / config.json")
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     ap.add_argument("--amp", action="store_true", default=True)
     a = ap.parse_args()
@@ -33,14 +36,19 @@ def main():
     torch.manual_seed(a.seed)
     cfg = json.loads((HERE / "config.json").read_text(encoding="utf-8"))
     agent = EmbedAgent(**cfg["model"]).to(a.device)
-    w = HERE / "weights.pt"
+    w = Path(a.weights)
+    ck = None
     if w.is_file():
-        agent.load_state_dict(torch.load(w, map_location=a.device, weights_only=True)["agent"])
+        ck = torch.load(w, map_location=a.device, weights_only=True)
+        agent.load_state_dict(ck["agent"])
+    asc = a.ascension if a.ascension is not None else int((ck or {}).get("ascension", cfg["ascension"]))
+    if not 0 <= asc <= 20:
+        ap.error("--ascension must be 0 to 20")
     agent.eval()
 
     stats = RunStats()
-    archive = RunArchive(a.out, keep_top=20, meta={"model": "silent_a20", "seed": a.seed})
-    env = StsVecEnv(n=a.n, ascension=cfg["ascension"], characters=cfg["character"], max_steps=cfg["max_steps"],
+    archive = RunArchive(a.out, keep_top=20, meta={"model": f"silent_a{asc}", "ascension": asc, "seed": a.seed})
+    env = StsVecEnv(n=a.n, ascension=asc, characters=cfg["character"], max_steps=cfg["max_steps"],
                     reward=RewardConfig(win=1.0, floor=0.01), stats=stats, archive=archive)
     obs, info = env.reset(seed=a.seed)
     t0, last = time.perf_counter(), 0.0

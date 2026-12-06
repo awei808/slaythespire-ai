@@ -3,6 +3,9 @@
     python examples/silent_a20/train.py --steps 100000000 --out runs/silent_a20_tree
     python examples/silent_a20/train.py --tree-k 1 --out runs/silent_a20_flat      # no forking: plain PPO
     python examples/silent_a20/train.py --resume --steps 200000000 --out runs/silent_a20_tree
+    python examples/silent_a20/train.py --ascension 0 --out runs/silent_a0          # A0 curriculum
+    python examples/silent_a20/train.py --ascension 20 --eval-ascensions 0,20 \
+        --init runs/silent_a0/weights.pt --out runs/silent_a20                      # A20, warm-started from A0
     python examples/silent_a20/train.py --selftest                                  # the pieces
     python examples/silent_a20/train.py --smoke                                     # a short run on small sizes
 
@@ -72,10 +75,12 @@ def ep_scalars(eps):
             "picked": float(np.sum(offers) / len(eps)), "skip": float(1 - np.mean(offers)) if offers else 0.0}
 
 
-def save(out, agent, opt, step, resets, cfg, tr, milestone=False):
+def save(out, agent, opt, step, resets, cfg, tr, asc, milestone=False):
     sd = agent.state_dict()
-    torch.save({"agent": sd, "steps": step, "model": cfg["model"], "training": tr}, out / "weights.pt")
-    torch.save({"agent": sd, "opt": opt.state_dict(), "step": step, "resets": resets}, out / "train_state.pt")
+    torch.save({"agent": sd, "steps": step, "model": cfg["model"], "training": tr, "ascension": asc},
+               out / "weights.pt")
+    torch.save({"agent": sd, "opt": opt.state_dict(), "step": step, "resets": resets, "ascension": asc},
+               out / "train_state.pt")
     if milestone:
         (out / "milestones").mkdir(exist_ok=True)
         shutil.copyfile(out / "weights.pt", out / "milestones" / f"w{step // 1_000_000:04d}M.pt")
@@ -96,6 +101,10 @@ def main():
     ap.add_argument("--out", default="runs/silent_a20_tree")
     ap.add_argument("--config", default=None, help="a variant of config.json (reward weights, model, training); "
                     "for an A/B against the default config")
+    ap.add_argument("--ascension", type=int, default=None,
+                    help="override config.json's ascension (0-20). --resume without it keeps the run's saved ascension")
+    ap.add_argument("--eval-ascensions", default=None,
+                    help="comma-separated ascensions to evaluate (default: the training one), e.g. 0,20")
     ap.add_argument("--steps", type=int, default=100_000_000, help="env steps to train to (--resume: from where it stopped)")
     ap.add_argument("--tree-k", type=int, default=4, help="slots per group; 1 = no forking (plain PPO)")
     ap.add_argument("--tree-every", type=int, default=16, help="steps between a group's forks, everywhere unless the "
@@ -131,6 +140,8 @@ def main():
     ap.add_argument("--no-amp", action="store_true")
     ap.add_argument("--allow-sleep", action="store_true", help="do not keep the system awake while training")
     ap.add_argument("--resume", action="store_true", help="continue the run in --out")
+    ap.add_argument("--init", default=None, help="initialise the weights from another run's weights.pt (fresh "
+                    "optimizer and step count; for the A0 -> A20 switch in a new --out)")
     ap.add_argument("--smoke", action="store_true", help="a short run on small sizes, with the state-sharing check on")
     ap.add_argument("--selftest", action="store_true", help="check the pieces and exit")
     for key, kind in (("n-envs", int), ("rollout", int), ("epochs", int), ("minibatch", int), ("lr", float), ("gamma", float),
@@ -177,27 +188,44 @@ def main():
     opt = torch.optim.Adam(agent.parameters(), lr=tr["lr"], eps=1e-5)
     graphs = GraphedPolicy(agent, amp) if (a.compact and not a.no_graphs and device.type == "cuda") else None
     step, resets = 0, 0
+    asc = None if a.ascension is None else int(a.ascension)
     if a.resume and (out / "train_state.pt").is_file():
         ck = torch.load(out / "train_state.pt", map_location=device, weights_only=True)
         agent.load_state_dict(ck["agent"])
         opt.load_state_dict(ck["opt"])
         step, resets = ck["step"], ck.get("resets", 0) + 1
+        if asc is None and "ascension" in ck:     # resume keeps the run's ascension unless --ascension says otherwise
+            asc = int(ck["ascension"])
         print(f"resumed at {step:,} steps", flush=True)
-    (out / "train_config.json").write_text(json.dumps({"args": vars(a), "training": tr, "model": cfg["model"]}, indent=1))
+    elif a.init:
+        ck = torch.load(Path(a.init), map_location=device, weights_only=True)
+        agent.load_state_dict(ck["agent"])
+        print(f"initialised from {a.init} at step 0", flush=True)
+    if asc is None:
+        asc = int(cfg["ascension"])
+    if not 0 <= asc <= 20:
+        ap.error("--ascension must be 0 to 20")
+    eval_ascs = [asc] if not a.eval_ascensions else [int(x) for x in a.eval_ascensions.split(",") if x.strip()]
+    if not eval_ascs or not all(0 <= x <= 20 for x in eval_ascs):
+        ap.error("--eval-ascensions must be 0 to 20")
+    eval_ascs = list(dict.fromkeys(eval_ascs))
+    (out / "train_config.json").write_text(json.dumps({"args": vars(a), "training": tr, "model": cfg["model"],
+                                                       "ascension": asc, "eval_ascensions": eval_ascs}, indent=1))
 
     def rew(x):     # a scalar, or four per-act weights (r_hp_by_act / r_floor_by_act)
         return tuple(float(v) for v in x) if isinstance(x, (list, tuple)) else float(x)
     reward = RewardConfig(**{k[2:]: rew(x) for k, x in tr.items() if k.startswith("r_")})
-    kw = dict(ascension=cfg["ascension"], characters=cfg["character"], max_steps=cfg["max_steps"], reward=reward)
+    kw = dict(ascension=asc, characters=cfg["character"], max_steps=cfg["max_steps"], reward=reward)
     archive = RunArchive(out, keep_top=20, keep_floor=20, sample_rate=0.004,
-                         meta={"model": "silent_a20", "seed": a.seed, "tree_k": a.tree_k, "tree_every": every,
-                               "start_gap": a.start_gap, "step": step})
+                         meta={"model": f"silent_a{asc}", "ascension": asc, "seed": a.seed, "tree_k": a.tree_k,
+                               "tree_every": every, "start_gap": a.start_gap, "step": step})
     env = StsVecEnv(n=n, archive=archive, copy=False, start_share=tr["start_share"], start_max=tr["start_max"],
                     thin_share=tr["thin_share"], **kw)
-    eval_env = StsVecEnv(n=100, **kw)
+    eval_envs = [(ea, StsVecEnv(n=100, **{**kw, "ascension": ea})) for ea in eval_ascs]
     tree, ro, stats = Tree(n, a.tree_k, every, a.seed, a.start_gap), Rollout(T, n, device), RunStats()
     env.reset(seed=a.seed + 1000 * resets)     # each start its own runs; the evaluation seeds are never trained on
-    print(f"{n} envs x {T} steps, tree k={a.tree_k} every {every} (out of combat, normal, elite, boss), start gap "
+    print(f"{n} envs x {T} steps, A{asc}, eval {','.join('A' + str(x) for x in eval_ascs)}, tree k={a.tree_k} "
+          f"every {every} (out of combat, normal, elite, boss), start gap "
           f"{a.start_gap}, minibatch {tr['minibatch']} x {micro}{', compact tokens' if a.compact else ''}"
           f"{', cuda graphs' if graphs else ''}, "
           f"{sum(p.numel() for p in agent.parameters()) / 1e6:.2f}M parameters, {device}", flush=True)
@@ -230,7 +258,7 @@ def main():
             real = [e for e in eps if REAL(e)]
             for e in real:
                 stats.add(e)
-            row = {"step": step, "it": it, "sps": T * n / (time.perf_counter() - t0), "rollout_s": t1 - t0,
+            row = {"step": step, "it": it, "asc": asc, "sps": T * n / (time.perf_counter() - t0), "rollout_s": t1 - t0,
                    "update_s": time.perf_counter() - t1, "forks_per_tick": forks / T, "shared": shared,
                    "cohort": (ro.coh >= 0).float().mean().item(), "micro": micro,
                    "tokens": m[5], "micro_min": int(m[6]),       # what the micro-batches held (a late run's grow heavy)
@@ -257,16 +285,17 @@ def main():
 
             if step >= next_eval:
                 agent.eval()
-                for mode, sample in (("sampled", True), ("greedy", False)):
-                    e = ep_scalars(evaluate(agent, eval_env, eval_runs, sample, amp, device, compact=a.compact))
-                    log({"step": step, "eval": mode, **e})
-                    print(f"{step / 1e6:8.1f}M  eval {mode:8s} floor {e['floor']:5.2f} +-{e['floor_sd']:4.1f} "
-                          f"(max {e['floor_max']:2d})  win {e['win']:5.1%}  heart {e['heart']:5.1%}  act {e['act']:.2f}"
-                          f"  return {e['return']:.2f}  len {e['length']:.0f}  picked {e['picked']:.1f}/run"
-                          f"  skip {e['skip']:.0%}", flush=True)
+                for ea, eval_env in eval_envs:
+                    for mode, sample in (("sampled", True), ("greedy", False)):
+                        e = ep_scalars(evaluate(agent, eval_env, eval_runs, sample, amp, device, compact=a.compact))
+                        log({"step": step, "eval": mode, "asc": ea, **e})
+                        print(f"{step / 1e6:8.1f}M  A{ea} eval {mode:8s} floor {e['floor']:5.2f} +-{e['floor_sd']:4.1f} "
+                              f"(max {e['floor_max']:2d})  win {e['win']:5.1%}  heart {e['heart']:5.1%}  act {e['act']:.2f}"
+                              f"  return {e['return']:.2f}  len {e['length']:.0f}  picked {e['picked']:.1f}/run"
+                              f"  skip {e['skip']:.0%}", flush=True)
                 next_eval += a.eval_every
             if step >= next_save:
-                save(out, agent, opt, step, resets, cfg, tr, milestone=step % a.milestone_every == 0)
+                save(out, agent, opt, step, resets, cfg, tr, asc, milestone=step % a.milestone_every == 0)
                 stats.save(out / "stats.json")
                 next_save += a.save_every
             if (out / "STOP").is_file():     # how to stop a run between two iterations with everything saved: a background
@@ -277,13 +306,15 @@ def main():
                 print("time limit reached", flush=True)
                 break
     except BaseException:
-        save(out, agent, opt, step, resets, cfg, tr)
+        save(out, agent, opt, step, resets, cfg, tr, asc)
         raise
-    save(out, agent, opt, step, resets, cfg, tr, milestone=True)
+    save(out, agent, opt, step, resets, cfg, tr, asc, milestone=True)
     stats.save(out / "stats.json")
     archive.close()
     print(f"trained {step:,} steps; evaluation (greedy) of the final policy:", flush=True)
-    print(RunStats(evaluate(agent, eval_env, eval_runs, False, amp, device, compact=a.compact)).summary(), flush=True)
+    for ea, eval_env in eval_envs:
+        print(f"A{ea}: " + RunStats(evaluate(agent, eval_env, eval_runs, False, amp, device,
+                                             compact=a.compact)).summary(), flush=True)
 
 
 if __name__ == "__main__":
