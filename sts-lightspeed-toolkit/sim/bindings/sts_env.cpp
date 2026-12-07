@@ -61,6 +61,64 @@ CharacterClass toCharacter(const py::object &o) {
     throw std::invalid_argument("unknown character: " + o.cast<std::string>());
 }
 
+CombatScenario combatScenario(const py::dict &d) {
+    CombatScenario s;
+    s.seed = d["seed"].cast<std::uint64_t>();
+    s.ascension = d.contains("ascension") ? d["ascension"].cast<int>() : 20;
+    s.floor = d.contains("floor") ? d["floor"].cast<int>() : 1;
+    s.act = d.contains("act") ? d["act"].cast<int>() : 1;
+    s.hp = d.contains("hp") ? d["hp"].cast<int>() : 70;
+    s.maxHp = d.contains("max_hp") ? d["max_hp"].cast<int>() : s.hp;
+    s.gold = d.contains("gold") ? d["gold"].cast<int>() : 0;
+    s.character = d.contains("character") ? toCharacter(d["character"]) : CharacterClass::SILENT;
+    s.room = static_cast<Room>(d.contains("room") ? d["room"].cast<int>() : static_cast<int>(Room::MONSTER));
+    s.encounter = static_cast<MonsterEncounter>(d["encounter"].cast<int>());
+
+    if (d.contains("deck")) {
+        for (const auto item : d["deck"].cast<py::sequence>()) {
+            int id, up = 0, misc = 0;
+            if (py::isinstance<py::sequence>(item)) {
+                const auto x = item.cast<py::sequence>();
+                id = x[0].cast<int>();
+                if (x.size() > 1 && !x[1].is_none()) up = x[1].cast<int>();
+                if (x.size() > 2 && !x[2].is_none()) misc = x[2].cast<int>();
+            } else {
+                id = item.cast<int>();
+            }
+            if (id < 0 || id >= static_cast<int>(std::size(cardNames))) throw std::invalid_argument("scenario: card id");
+            Card c(static_cast<CardId>(id), up != 0);
+            if (misc) c.misc = static_cast<std::int16_t>(misc);
+            s.deck.push_back(c);
+        }
+    }
+    if (d.contains("relics")) {
+        for (const auto item : d["relics"].cast<py::sequence>()) {
+            int id, data = 0;
+            if (py::isinstance<py::sequence>(item)) {
+                const auto x = item.cast<py::sequence>();
+                id = x[0].cast<int>();
+                if (x.size() > 1 && !x[1].is_none()) data = x[1].cast<int>();
+            } else {
+                id = item.cast<int>();
+            }
+            if (id < 0 || id >= static_cast<int>(std::size(relicNames))) throw std::invalid_argument("scenario: relic id");
+            s.relics.push_back(RelicInstance{static_cast<RelicId>(id), data});
+        }
+    }
+    if (d.contains("potions")) {
+        const auto ps = d["potions"].cast<py::sequence>();
+        if (ps.size() > 5) throw std::invalid_argument("scenario: at most five potions");
+        for (py::ssize_t i = 0; i < ps.size(); ++i) {
+            const int id = ps[i].cast<int>();
+            if (id < 0 || id >= static_cast<int>(std::size(potionNames))) throw std::invalid_argument("scenario: potion id");
+            s.potions[i] = static_cast<Potion>(id);
+        }
+        s.potionCount = static_cast<int>(ps.size());
+    }
+    if (d.contains("potion_count")) s.potionCount = d["potion_count"].cast<int>();
+    return s;
+}
+
 py::dict episodeDict(const Env &e) {
     const auto &ep = e.episode;
     const auto &gc = e.gc;
@@ -163,6 +221,10 @@ struct VecEnv {
     py::array_t<std::int32_t> floor;
     py::array_t<std::uint64_t> seed;
     py::array_t<std::uint8_t> character;
+    py::array_t<std::int32_t> scenario;       // combat mode: the scenario index each slot is playing (-1 otherwise)
+    bool combatMode = false;
+    std::vector<CombatScenario> scenarios;
+    std::vector<int> scenarioId;
 
     // characters: None (all Ironclad), one character for every slot, or a list of n (any mix).
     VecEnv(int n, int asc, int threads, std::int64_t maxSteps, bool finalAct, bool record, const py::object &characters,
@@ -171,7 +233,7 @@ struct VecEnv {
           startShare(startShare), startMax(startMax), thinShare(thinShare),
           chars(n, CharacterClass::IRONCLAD), envs(n), nextSeed(n), finished(n), obs({n, OBS_SIZE}),
           finalObs({n, OBS_SIZE}), mask({n, N_ACTIONS}), terminated(shape1(n)), truncated(shape1(n)), won(shape1(n)),
-          floor(shape1(n)), seed(shape1(n)), character(shape1(n)) {
+          floor(shape1(n)), seed(shape1(n)), character(shape1(n)), scenario(shape1(n)), scenarioId(n, -1) {
         if (py::isinstance<py::list>(characters) || py::isinstance<py::tuple>(characters)) {
             const auto seq = characters.cast<py::sequence>();
             if (static_cast<int>(seq.size()) != n) throw std::invalid_argument("need one character per env");
@@ -188,10 +250,39 @@ struct VecEnv {
         envs[i].mask(mask.mutable_data(i, 0));
         floor.mutable_data()[i] = envs[i].gc.floorNum;
         seed.mutable_data()[i] = envs[i].episode.seed;
+        scenario.mutable_data()[i] = scenarioId[i];
+    }
+
+    void startScenarioAt(int i, int k) {
+        if (scenarios.empty()) throw std::invalid_argument("no combat scenarios");
+        scenarioId[i] = k % static_cast<int>(scenarios.size());
+        envs[i].start_combat(scenarios[scenarioId[i]]);
+        chars[i] = scenarios[scenarioId[i]].character;
+        character.mutable_data()[i] = static_cast<std::uint8_t>(chars[i]);
+        refresh(i);
+    }
+
+    // Install a list of scenarios; every slot starts at a different one and advances on every fight end.
+    void setCombatScenarios(const py::list &list) {
+        scenarios.clear();
+        for (const auto item : list) {
+            if (!py::isinstance<py::dict>(item)) throw std::invalid_argument("scenario must be a dict");
+            scenarios.push_back(combatScenario(item.cast<py::dict>()));
+        }
+        if (scenarios.empty()) throw std::invalid_argument("need at least one combat scenario");
+        combatMode = true;
+        for (int i = 0; i < n; ++i) {
+            finished[i].clear();
+            terminated.mutable_data()[i] = truncated.mutable_data()[i] = won.mutable_data()[i] = 0;
+            startScenarioAt(i, i % static_cast<int>(scenarios.size()));
+        }
     }
 
     void reset(const std::vector<std::uint64_t> &seeds) {
         if (static_cast<int>(seeds.size()) != n) throw std::invalid_argument("need one seed per env");
+        combatMode = false;
+        scenarios.clear();
+        std::fill(scenarioId.begin(), scenarioId.end(), -1);
         for (int i = 0; i < n; ++i) {
             envs[i].reset(seeds[i], asc, finalAct, chars[i], Env::randomStartCards(seeds[i], chars[i], startShare, startMax),
                           Env::randomStartThin(seeds[i], startShare, thinShare));
@@ -223,9 +314,13 @@ struct VecEnv {
                     e.observe(finalObs.mutable_data(i, 0));
                     e.episode.truncated = cut;
                     if (record) finished[i].push_back(e);   // nothing to report without the log
-                    e.reset(nextSeed[i], asc, finalAct, chars[i], Env::randomStartCards(nextSeed[i], chars[i], startShare, startMax),
-                            Env::randomStartThin(nextSeed[i], startShare, thinShare));
-                    nextSeed[i] += n;
+                    if (combatMode) {
+                        startScenarioAt(i, (scenarioId[i] + 1) % static_cast<int>(scenarios.size()));
+                    } else {
+                        e.reset(nextSeed[i], asc, finalAct, chars[i], Env::randomStartCards(nextSeed[i], chars[i], startShare, startMax),
+                                Env::randomStartThin(nextSeed[i], startShare, thinShare));
+                        nextSeed[i] += n;
+                    }
                 }
                 refresh(i);
             }
@@ -413,8 +508,11 @@ PYBIND11_MODULE(sts_env, m) {
         .def("observe", [](const Env &e) { py::array_t<float> o(std::vector<py::ssize_t>{OBS_SIZE}); e.observe(o.mutable_data()); return o; })
         .def("mask", [](const Env &e) { py::array_t<std::uint8_t> o(std::vector<py::ssize_t>{N_ACTIONS}); e.mask(o.mutable_data()); return o; })
         .def("clone", [](const Env &e) { return Env(e); })
+        .def("start_combat", [](Env &e, const py::dict &d) { e.start_combat(combatScenario(d)); },
+             "start one fight from a known player state (the episode ends with the fight)")
         .def("episode", &episodeDict, "the run so far: episode log + current state")
         .def_readwrite("record", &Env::record)
+        .def_property_readonly("combat_only", [](const Env &e) { return e.combatOnly; })
         .def_property_readonly("done", &Env::done)
         .def_property_readonly("won", &Env::won)
         .def_property_readonly("lost", [](const Env &e) { return e.gc.outcome == GameOutcome::PLAYER_LOSS; })
@@ -428,6 +526,8 @@ PYBIND11_MODULE(sts_env, m) {
              py::arg("threads") = 1, py::arg("max_steps") = 0, py::arg("final_act") = true, py::arg("record") = true,
              py::arg("characters") = py::none(), py::arg("start_share") = 0.0, py::arg("start_max") = 0, py::arg("thin_share") = 0.0)
         .def("reset", &VecEnv::reset)
+        .def("set_combat_scenarios", &VecEnv::setCombatScenarios,
+             "replace the batch with a list of combat scenarios; slots cycle through them")
         .def("step", &VecEnv::step)
         .def("pop_episodes", &VecEnv::popEpisodes)
         .def("fork", &VecEnv::fork, "dst[k] becomes a copy of src[k]: the same run, forked (tree rollouts)")
@@ -440,6 +540,8 @@ PYBIND11_MODULE(sts_env, m) {
         .def_readonly("floor", &VecEnv::floor)
         .def_readonly("seed", &VecEnv::seed)
         .def_readonly("character", &VecEnv::character)
+        .def_readonly("scenario", &VecEnv::scenario)
+        .def_readonly("combat_mode", &VecEnv::combatMode)
         .def_readonly("n", &VecEnv::n)
         .def("env", [](const VecEnv &v, int i) { return Env(v.envs.at(i)); }, "a copy of slot i")
         .def("episode", [](const VecEnv &v, int i) { return episodeDict(v.envs.at(i)); }, "slot i's run so far");

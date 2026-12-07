@@ -110,10 +110,32 @@ namespace sts::env {
 
     int shownRelicCounter(const RelicInstance &r, bool inBattle, const BattleContext &bc, const GameContext &gc);
 
+    // A single fight started directly from a known player state: the combat-training counterpart of a full run.
+    // The deck/relics/potions are the state immediately before the fight; the encounter is the one to play.
+    struct CombatScenario {
+        std::uint64_t seed = 0;
+        int ascension = 20;
+        int floor = 1;
+        int act = 1;
+        int hp = 70;
+        int maxHp = 70;
+        int gold = 0;
+        CharacterClass character = CharacterClass::SILENT;
+        Room room = Room::MONSTER;
+        MonsterEncounter encounter = MonsterEncounter::INVALID;
+        std::vector<Card> deck;
+        std::vector<RelicInstance> relics;
+        std::array<Potion, 5> potions{Potion::EMPTY_POTION_SLOT, Potion::EMPTY_POTION_SLOT,
+                                      Potion::EMPTY_POTION_SLOT, Potion::EMPTY_POTION_SLOT,
+                                      Potion::EMPTY_POTION_SLOT};
+        int potionCount = 0;
+    };
+
     struct Env {
         GameContext gc;
         BattleContext bc;
         bool inBattle = false;
+        bool combatOnly = false;              // a CombatScenario: the episode ends when the fight does
         std::int64_t steps = 0;
 
         // Partial selections a player makes over several clicks before the sim applies them.
@@ -131,6 +153,9 @@ namespace sts::env {
         void reset(std::uint64_t seed, int ascension, bool finalActAvailable = true,
                    CharacterClass character = CharacterClass::IRONCLAD, const std::vector<CardId> &startCards = {},
                    bool startThin = false);
+        // Start one fight from a known state. The episode ends at the fight's end (combatOnly); no reward/map/shop
+        // follows it. Used by the combat trainer; a normal reset leaves combatOnly false again.
+        void start_combat(const CombatScenario &scenario);
         // Training option, not game behaviour: for a share of runs, one rare and two uncommons of the class, then up to
         // maxCards in all with cards of any of the three rarities, each card equally likely. A function of the seed alone; it
         // uses none of the game's RNG streams.

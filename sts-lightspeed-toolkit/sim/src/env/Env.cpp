@@ -150,6 +150,7 @@ void Env::reset(std::uint64_t seed, int ascension, bool finalActAvailable, Chara
     }
     bc = BattleContext();
     inBattle = false;
+    combatOnly = false;
     steps = 0;
     multiSel.clear();
     matchFirst = -1;
@@ -167,6 +168,66 @@ void Env::reset(std::uint64_t seed, int ascension, bool finalActAvailable, Chara
     pendingSource = Source::OTHER;
     pendingEvent = Event::INVALID;
     lastFloor = gc.floorNum;
+    afterGameStep();
+}
+
+void Env::start_combat(const CombatScenario &s) {
+    gc = GameContext(s.character, s.seed, s.ascension);
+    // The map is only consulted for a burning elite in battle setup; a scenario has no map position.
+    if (gc.map) {
+        gc.map->burningEliteX = gc.map->burningEliteY = -1;
+        gc.map->burningEliteBuff = -1;
+    }
+    gc.curMapNodeX = gc.curMapNodeY = -1;
+    gc.lastRoom = Room::INVALID;
+    gc.curEvent = Event::INVALID;
+    gc.regainControlAction = nullptr;
+    gc.skipBattles = false;
+
+    gc.deck = Deck();
+    for (const auto &card : s.deck) gc.deck.obtainRaw(card);
+    gc.relics = RelicContainer();
+    for (const auto &relic : s.relics) gc.relics.add(relic);
+
+    gc.potions = s.potions;
+    gc.potionCount = std::max(0, std::min(s.potionCount, 5));
+    gc.potionCapacity = s.ascension >= 11 ? 2 : 3;
+    gc.maxHp = std::max(1, s.maxHp);
+    gc.curHp = std::max(1, std::min(s.hp, gc.maxHp));
+    gc.gold = std::max(0, s.gold);
+    gc.floorNum = std::max(0, s.floor);
+    gc.act = std::max(1, std::min(s.act, 4));
+    gc.curRoom = s.room;
+    gc.outcome = GameOutcome::UNDECIDED;
+    gc.screenState = ScreenState::BATTLE;
+    gc.info = ScreenStateInfo{};
+    gc.info.encounter = s.encounter;
+
+    bc = BattleContext();
+    inBattle = false;
+    combatOnly = true;
+    steps = 0;
+    multiSel.clear();
+    matchFirst = -1;
+    matchSeen.fill(CardId::INVALID);
+    episode = Episode();
+    episode.seed = s.seed;
+    episode.ascension = s.ascension;
+    episode.character = s.character;
+    lastDeck = gc.deck.cards;
+    lastRelics.clear();
+    for (const auto &r : gc.relics.relics) lastRelics.push_back(r.id);
+    pendingSource = Source::OTHER;
+    pendingEvent = Event::INVALID;
+    lastFloor = gc.floorNum - 1;
+    if (record) {
+        FloorEvent f{};
+        f.floor = static_cast<std::int16_t>(gc.floorNum);
+        f.act = static_cast<std::int8_t>(gc.act);
+        f.room = gc.curRoom;
+        episode.floors.push_back(f);
+        lastFloor = gc.floorNum;
+    }
     afterGameStep();
 }
 
@@ -215,6 +276,11 @@ void Env::afterBattleStep() {
         auto &f = episode.floors.back();
         f.hpAfter = static_cast<std::int16_t>(bc.outcome == Outcome::PLAYER_LOSS ? 0 : bc.player.curHp);
         f.turns = static_cast<std::int16_t>(bc.turn);
+    }
+    if (over && combatOnly) {                    // the fight is the whole episode: no reward/map transition
+        gc.outcome = bc.outcome == Outcome::PLAYER_LOSS ? GameOutcome::PLAYER_LOSS : GameOutcome::PLAYER_VICTORY;
+        gc.curHp = bc.outcome == Outcome::PLAYER_LOSS ? 0 : bc.player.curHp;
+        return;                                  // inBattle stays true: observe() is the final battle state
     }
     if (bc.outcome == Outcome::PLAYER_LOSS) {
         gc.outcome = GameOutcome::PLAYER_LOSS;   // the battle state stays for the final observation
