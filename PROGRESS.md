@@ -205,6 +205,8 @@
 
 变体 `config_shaped.json`：`r_floor_by_act=[0.10,0.15,0.20,0.25]`（后期每层更值钱）、`r_hp_by_act=[0.30,0.15,0.05,0]`（前期血、后期归零）、`r_step=-0.0005`、`r_turn=-0.01`。冒烟通过（2 个 iteration + 40 局贪心评估，floor 6.2）。
 
+遗物奖励版 `config_relic.json`：在 shaped 基础上去掉 `r_elite`/`r_boss`，`r_combat=0.05` 对所有战斗给基础分，新增 `r_relic=0.15`（非 boss 遗物）和 `r_boss_relic=0.45`（boss 遗物）；详见 1.14。
+
 注意两点：
 
 - 血奖励会**增强**防御倾向，和“少防御”的目标相反；如果对照的目标是防拖沓，先把 `r_hp_by_act` 设成 `[0,0,0,0]`，只开 step/turn。
@@ -256,7 +258,7 @@
 
 两次都在退出前存盘。`--no-graphs` 稳定但只有 833–1,119 步/秒；每轮 `empty_cache` 不 OOM 但 rollout 从 9 s 拖到 17–25 s、掉到 1,474 步/秒，放弃。**最终方案：新进程用 `--micro 256 --mem-cap 0.8`**——CUDA 图按 256 捕获，图池从 3.5 GB 缩到很小，显存只用 3.6–4.4 GB；实测 1,418–1,905 步/秒，rollout 8.9/15.7 s，30M 约 3.5–4 小时。关键：micro 必须在启动时设小，OOM 自动减半不会缩小已捕获的大图。
 
-**当前训练。** `runs/silent_a0` 已过 6.5M 步，按 **~1,700–1,900 步/秒**，30M 约 **3.5–4 小时**；A0 训练、每 2M 步同时评估 A0/A20。2.36M 步评估：A0 floor 9.43/10.49，A20 6.53/6.92，胜率仍 0。
+**本机 A0 训练已完成（2026-12-06 18:13）。** `runs/silent_a0` 跑到 **30,015,488 步**后正常退出；`--micro 256 --mem-cap 0.8` 后期 1,400–2,100 步/秒、update 52–70 s、峰值 1.77 GB。最终评估（200 局/档，贪心）：A0 floor **23.3 ± 8.0**（最高 50）、胜率 **0%**；A20 floor **11.3 ± 5.0**（最高 31）、胜率 **0%**。训练中每 2M 步双评估；28.44M 时 A0 采样/贪心 20.56/21.88、A20 10.02/10.92，胜率 0。
 
 ### 1.13 AMD Radeon Cloud 实测与 A0 训练（2026-12-06）
 
@@ -272,13 +274,75 @@
 
 **最终 AMD 配置：`--no-graphs --micro 4096 --token-budget 393216`。** 4-iteration 基准 4,078 / 4,135 / 4,182 / 4,315 步/秒，峰值 8.37 GB，262k/524k 两次 A0/A20 评估全部通过；micro 4096 在 48 GB 上可行，速度和图路径相当（瓶颈仍是 CPU 发射）。从 1,048,576 步续训到 4.19M 时 3,843–4,105 步/秒、峰值 9.37 GB。3,145,728 步评估：A0 采样/贪心 9.82 / 11.13 层，A20 6.69 / 6.93 层，胜率 0。按 4,000 步/秒，60M 约 3.9 小时。
 
-**监控与下载（CronCreate，每 20 分钟）。** 实例上 `python3 -m http.server 8765 --directory /workspace/export` + `rc-tunnel expose --port 8765` 暴露 `weights.pt` / `train_state.pt`（symlink 到 run）；本机 `tools/amd_fetch.py` 下载到 `runs/amd_checkpoints/<step>/`，用 torch 校验 step/ascension/参数数并写 `runs/amd_monitor.log`。已成功下载 2,097,152 和 3,145,728 两个 checkpoint（tunnel 约 1–2.5 MB/s）。`log.jsonl` 由定时任务通过 Jupyter contents API 读取。Cron `automation-1a6d6ffc-d734-464f-a642-9246724d4a5f`，每 20 分钟、最多 15 次。
+**监控与下载（CronCreate，每 60 分钟）。** 实例上 `python3 -m http.server 8765 --directory /workspace/export` + `rc-tunnel expose --port 8765` 暴露 `weights.pt` / `train_state.pt`（symlink 到 run）；本机 `tools/amd_fetch.py` 下载到 `runs/amd_checkpoints/<step>/`，用 torch 校验 step/ascension/参数数并写 `runs/amd_monitor.log`。已成功下载 2,097,152 和 3,145,728 两个 checkpoint（tunnel 约 1–2.5 MB/s）。`log.jsonl` 由定时任务通过 Jupyter contents API 读取。Cron `automation-1a6d6ffc-d734-464f-a642-9246724d4a5f`，每 60 分钟、最多 15 次（2026-12-06 从每 20 分钟调整）；训练完成后已停止并删除。
+
+### 1.14 遗物奖励配置（2026-12-06）
+
+新增 `examples/silent_a20/config_relic.json`，基于 `config_shaped.json`，保留 HP/回合/按幕 floor：
+
+- 删除 config 里的 `r_elite` / `r_boss`；`r_combat=0.05` 现在对**所有**战斗（普通/精英/Boss/事件战）都给基础分。代码里 `r_elite`/`r_boss` 仍保留为可选额外项，默认 0；旧 config 会变成基础分+额外项（精英 0.25、Boss 0.55），新 config 不设它们。
+- 新增 `r_relic=0.15`（非 boss 遗物）和 `r_boss_relic=0.45`（boss 遗物）。按观察遗物块里**新出现**的遗物 id 计，任何来源（战斗/精英/Boss/事件/宝箱）都算；boss 档位取 `native.RELIC_FACTS[:, 3]`；遗物被替换成新 id 时算新遗物，移除不扣分。
+- 结果：精英一场 = 战斗 0.05 + 非 boss 遗物 0.15 = 0.20（与旧 `r_elite` 相同），Boss = 0.05 + boss 遗物 0.45 = 0.50（与旧 `r_boss` 相同），但收益改成跟实际掉落挂钩，不再无条件给。
+- 实现：`RewardConfig.relic/boss_relic`、`relic_ids()`；`StsVecEnv` 只在启用遗物奖励时复制遗物 id 列，`gym_env` 用完整 obs 自动提取。
+- 校验：`verify/reward_check.py` 增加全战斗基础分、遗物新增/替换/移除、full-obs 路径；`runs/smoke_relic` 24,576 步 smoke 通过；`verify/fork_check.py` 通过。
+
+用法（A0 课程）：
+
+```bash
+python examples/silent_a20/train.py \
+  --config examples/silent_a20/config_relic.json \
+  --ascension 0 --eval-ascensions 0,20 --out runs/silent_a0_relic \
+  --compact --micro 256 --mem-cap 0.8
+```
+
+若从已有权重微调，加 `--init <weights.pt> --lr 0.0001`；该文件默认 `ascension=20`，A0 必须 `--ascension 0`。
+
+### 1.15 AMD 60M 完成与数据回收（2026-12-06）
+
+- 训练在 **60,030,976 步**结束；最终 200 局贪心评估：**A0 0 胜，floor 26.5 ± 9.3（max 50）**；**A20 0 胜，floor 11.9 ± 5.4（max 33）**。最后一次周期评估（59.1M）是 A0 23.88/24.98、A20 10.59/11.05。
+- 归档 `episodes.jsonl` **144,634 局**：`stats.json` 记录 **7 条 win**（2 个不同种子，树分叉重复）、**1 个 act4 心脏失败**（floor 55）；最高 floor **55**。两个胜局种子都是真实初始卡组（`start_cards`/`start_thin` 为空），完整动作分别为 838/693 步，`python -m sts_rl.replay` 均 `reproduces: yes`；心脏失败 run 757 步也 reproduces。
+- 固定 200 局 eval 的 0 胜与归档的极低胜率一致：2 个唯一胜局 / 144,634 局 ≈ **0.0014%**（7 条记录 ≈ 0.0048%）。**不是“从未赢过”，而是尾部极稀有**；eval max 50 只是 200 局样本没抽到 max 55 的心脏局。
+- 数据已回收到 `runs/amd_final/`：`weights.pt` / `train_state.pt`（60,030,976，sha 见 `checkpoint_meta.json`）、`log.jsonl`、`train.log`、`stats.json`、`train_config.json`、`meta.json`、`episodes.jsonl`（910 MB）与 `.gz`（88 MB）、590 个 kept run、`wins/` + `wins.jsonl`（2 个胜利）、`act4.jsonl`（心脏失败）、`top50.jsonl`（10 个 unique floor 50+）。`w0060M.pt` 与最终 weights sha 相同；`meta.json` 的 step 是归档启动时的旧值，最终以 `weights.pt` / `checkpoint_meta.json` 为准。
+- 这些胜利/心脏 run 是后续自模仿、行为克隆和后期课程的直接材料。监控任务在训练完成后停止（`CronPauseSelf` 不可用，已删除 automation）。
+
+### 1.16 人类数据、局外 BC 与 A20 人类 HP 差分（2026-12-06）
+
+- `data/sts_human/A20runs.json` 有 7,155 局四角色 A20 胜局；Silent 1,591 局，清洗出 1,557 局（floor 57、path 53、HP 56 层）用于训练；`sample_silent_a20_win_100.json` 是其 100 局子集。
+- 局外 BC（`examples/silent_a20/human_bc.py`）：按 run 80/10/10 切分。卡牌选择 32,092 / 4,060 / 4,097，test top1 **66.7%**、top3 **97.5%**（always-skip 37.3%）；路线 65,985 / 8,268 / 8,268，top1 **50.5%**、top3 **84.8%**（无候选节点，只学房间类型偏好；多数类 23.0%）；营火 11,463 / 1,436，top1 **72.6%**（3 类；多数类 SMITH 68.0%）。模型与指标在 `runs/human_bc/`。
+- 人类 HP 表：1,557 局按层平均 `hp/max_hp`（56 层）；`config_human.json` 新增 `r_human_hp=0.2` 和 `r_human_hp_by_floor`。只在楼层上升时给 `agent_hp/max_hp - human_ref`，是**软差分**，不是战斗动作克隆。
+- A20 微调：从 `runs/amd_final/weights.pt`（60M）`--init`，`--ascension 20 --no-start-share --lr 1e-4 --steps 5M --eval-every 1M --micro 256 --mem-cap 0.8`；运行目录 `runs/silent_a20_human`。首个 iteration 2,219 步/秒、update 49.2 s、floor 6.17（A20 真实开局）。
+- **1M 评估（200 局/档，固定种子）**：A20 sampled **12.54 ± 5.46**（max 33）、greedy **13.19 ± 5.89**（max 31）；A0 sampled 25.53、greedy 26.75；对比 60M 基线 A20 sampled 10.59 / greedy 11.06，提升约 **1.6–2.1 层**，仍 0 胜。
+- **本机按用户要求停在 1,572,864 步**（放 `STOP` 后跑完当前 iteration，存盘退出；2026-12-06 21:38）。最终 greedy 200 局：A0 floor 27.3 ± 8.5（max 50）、A20 **13.6 ± 6.2**（max 33），0 胜；A20 每局 5.7 张牌、skip 14%、3.3 遗物、deck 19.7；死因集中在 Lagavulin 35、Three Sentries 30、Slime Boss 25、Hexaghost 23、Gremlin Nob 19。
+- **1M 数据分析**：路线不是主因——第 6 层精英选择率 agent 40% vs 人类 41%，第 7 层 30% vs 34%；真正的差距是战斗掉血：第 5 层 agent HP 0.55 vs 人类 0.74，第 6 层 0.24 vs 0.70，进第 16 层 Boss 时只有 0.09 vs 0.35。人类数据没有战斗动作，HP 差分只能给软信号；下一步应优先提升战斗效率（更多 A20 PPO/自模仿），而不是继续加路线权重。
+- **AMD 迁移包**：`runs/silent_a20_human/amd_transfer_1572864.tar.gz`（59 MB；含 1,572,864 步的 `weights.pt`/`train_state.pt`、`config_human.json`、`train.py`、更新后的 `rewards.py`/`vec.py`）。`weights.pt` sha256 `b8aeaee7…`，`train_state.pt` sha256 `95b3bc7c…`。AMD 上用 `--resume` 续训，ROCm 沿用 `--no-graphs --micro 4096 --token-budget 393216`，`--max-hours 1.75` 在 2 小时额度内自动存盘退出。
+- **AMD 无空闲 GPU，本机 2026-12-07 12:41 从 1,572,864 步续训**：`--resume --steps 5M`，2,000–2,500 步/秒、update 44–57 s；`--resume` 的评估点在 2,621,440 / 3,670,016 / 4,587,520，最终训练到 **5,111,808 步**（不是整 2M/3M；越过 5M 后又跑完当前 iteration）。
+- **2,621,440 步评估（200 局/档）**：A20 sampled **12.61 ± 5.56**（max 33）、greedy **14.26 ± 6.07**（max 33）；A0 sampled **26.76**（max 51，**1/200 胜，win 0.5%**）、greedy **27.48**（max 50）。A20 sampled 与 1M 持平、greedy +1.07；A0 首次出现 eval 胜局，但 A20 仍 0 胜。
+- **3,670,016 / 4,587,520 步评估**：A20 sampled 12.94 → **13.97**、greedy 13.93 → **13.88**（14 层附近平台）；A0 sampled 26.81 → 27.32、greedy 27.57 → **28.57**（max 50）。A20 仍 0 胜，sampled 缓慢上升、greedy 横盘；训练 floor 约 14–15。
+- **5M 训练于 2026-12-07 13:21 完成（5,111,808 步）**：最终 greedy 200 局 A0 **28.6 ± 7.6**（max 50，return 7.98，407 步）、A20 **14.0 ± 5.9**（max 33，return 2.77，196 步），均 0 胜；A20 每局 5.9 张牌、skip 14%、3.9 遗物、deck 20.0，死因 Lagavulin 28、Three Sentries 23、Gremlin Nob 23、Slime Boss 23、Hexaghost 15。对比 60M 基线 A20 greedy 11.06，提高约 **2.9 层**；A0 greedy 24.98 → 28.6。A20 已明显进入 14 层平台，下一步应转向逐场战斗资源效率，而不是继续单纯堆 PPO 步数。
+- 局限：人类数据没有战斗动作，局内只能做 HP/结果差分 + PPO；路线数据没有候选节点，路线 BC 只能做房间类型先验；旧版本卡名/遗物名与模拟器整合时需要映射。
+
+### 1.17 战斗专项：场景接口、人类战前状态与战斗 PPO（2026-12-07）
+
+- **C++ 接口**：`sim/include/env/Env.h` 新增 `CombatScenario` 与 `Env::start_combat`，`Env.combatOnly` 让 episode 在战斗结束就终止（不再进入奖励/地图）；`sim/bindings/sts_env.cpp` 新增 `Env.start_combat(dict)`、`VecEnv.set_combat_scenarios(list)`、`VecEnv.scenario`（每个 slot 当前场景，结束后自动切下一个）。`sim/CORE_VERSION` 更新为 `f456349+combat-scenario`。
+- **为什么这样改**：不直接暴露 `GameContext::enterBattle`，而是从场景设置牌组/遗物/药剂/HP/幕/层/敌人，再走正常 `afterGameStep -> BattleContext::init`，所以敌人初始化、遗物、抽牌、动作 mask 都走正式路径。合成场景 50HP Silent 对 Cultist 已验证：30 步死亡、`won=0`、episode path `hp_before 50 / hp_after 0`；强牌组场景可胜并自动切场景。
+- **人类战斗场景**：`examples/silent_a20/human_fights.py` 从 1,557 局干净静默 A20 胜局生成 **13,211 场**场景（act1 283、act2 2,051、act3 8,472、act4 2,405），输出 `data/sts_human/fights_a20.jsonl`。每场含 encounter、战前 HP/max HP、gold、牌组（含升级）、遗物、药剂、人类净 HP 损失/回合/药剂数。`damage_taken` 直接给每场敌人/伤害/回合，不必从前两层 HP 反推。
+- **重建口径**：从最终 `master_deck` 反向撤销该层之后的选牌/购买/事件/营火升级；遇到 transform、Astrolabe/Empty Cage/Pandora's Box 等无法还原的卡牌变化就跳过该场（dropped deck_ambiguous 26,518）；遗物按 `relics_obtained`/事件/商店/boss relic 的楼层加入，药剂按 `potions_obtained`/`potions_floor_usage` 近似，未知名字跳过。牌组 10–80 张、遗物 ≤30、max HP ≤150 的场次才保留。
+- **战斗环境/奖励**：`examples/silent_a20/combat_env.py` 用原生 `VecEnv` 循环场景；`cost = hp_lost/max_hp + 0.2 * potions_used`，人类同场 cost 作基线，reward `= human_cost - player_cost + ±1 win/loss - step/timeout`。人类全是胜局，AI 输一场一定比人类差。
+- **基线**：5M 全对局权重在 1,240 个 test 场景上 greedy 胜率 **63.4%**，HP 消耗 0.108 vs 人类 0.140，38% 场次比人类省。当前 `examples/silent_a20/train_combat.py` 从该权重热启动，5M combat steps、n=2048、micro 1024、seed copies 2；首 iteration 约 1,300 步/秒、update ~90 s；每 1M 在 val 场景评估并保存 `runs/silent_a20_combat/`。
+- **限制**：场景没有人类战斗动作/RNG，只对齐 encounter+牌组+遗物+HP；同一场多 seed 训练/评估。遗物计数（如 Girya）和药剂库存只能近似；act1 场景少（283），主要数据在 act3/4，正好对应“高层牌组联动更重要”的目标。
+- **人类场景 1M 结果与分布问题**：val 胜率 63.4% → **74.5%**，但 HP cost 0.289（人类 0.155），只 22.5% 场次更省；完整 A20 对局 floor 从 14.0 掉到 **12.4**，hybrid（出牌用人类战斗策略、局外用原策略）12.6。原因是人类场景几乎全是 act3/4 强牌组，和 AI 实际早期弱牌组不匹配。
+- **AI 场景补齐**：`ai_fights.py` 从 `runs/silent_a20_human/episodes.jsonl` 的 28,218 局、221,287 场战斗中重建 AI 自己的战前牌组/遗物/HP（取前 5 万场，act1 46,209 / act2 3,791），人类只提供同 encounter+act 的平均 HP 消耗基线。5M 权重在留出场景：胜率 **81.2%**、HP cost **0.207** vs 人类 **0.071**，只有 16.9% 更省——差距明确且分布正确。
+- **AI 场景战斗 PPO**：从 5M 权重、cost_weight 2、win_bonus 1，500k 评估 **胜率 83.8%、HP cost 0.168、28.8% 更省**；1M 过拟合回落到 81.7% / 0.219（40k 场景重复训练）。因此重跑到 500k 并停，输出 `runs/silent_a20_combat_ai_500k/`。
+- **120k AI 场景版本**：扩到 120,000 场（act1 109,416 / act2 10,584）训练 1M，500k 评估 81.2% / 0.173、1M 过拟合 77.4% / 0.202；数据量没有解决固定场景 RNG 重复训练的问题。最佳完整对局权重是 `runs/silent_a20_combat_ai_120k/w0524k.pt`。
+- **完整 A20 结果（200 局）**：5M 基线 floor 14.0；120k 500k 直接加载 **14.4 ± 6.2**（max 33），hybrid（act1/2 用战斗策略、act3+ 用 5M）**14.5 ± 6.2**，仍 0 胜。按 200 局归档的战斗掉血：act1 **12.11 vs 基线 12.6**、act2 **18.40 vs 19.81**（direct）；hybrid act1 12.15 / act2 19.18。floor 提升约 0.4–0.5 层（约 1σ，不能单独当结论），但 act1/act2 每场掉血稳定下降。
+- **结论**：场景接口和训练链路完整可用；战斗专项在分布正确的 AI 场景上确实降低 HP 消耗，但当前幅度还不足以突破 14 层平台。下一步优先做“每场随机 RNG/更大 seed 覆盖”和精英/Boss 加权，而不是继续加场景数量；完整对局可直接用 `w0524k.pt`，hybrid 提升不显著。
 
 ## 2. 当前状态
 
-- **AMD Radeon Cloud A0 训练在跑**（2026-12-06 14:52 起）：实例 `rgapi-one-click-52003-7b053882`（W7900D 48 GB × 16 核，ROCm 7.2.4 / PyTorch 2.10.0），60M 步。带图在 2.1M 评估时 HIP 崩溃，改为 `--no-graphs --micro 4096 --token-budget 393216` 后从 1,048,576 续训到 4.19M：3,843–4,105 步/秒、峰值 9.37 GB；3.145M 评估 A0 9.82/11.13、A20 6.69/6.93，胜率 0。8 小时自动销毁（22:45），剩 10 积分，`/workspace` 持久化。每 20 分钟用 `tools/amd_fetch.py` 下载 checkpoint 到 `runs/amd_checkpoints/`。详见 1.13。
-- **本机 A0 训练也在跑**：`runs/silent_a0`，已过 ~10M 步，`--micro 256 --mem-cap 0.8` 后约 1,200–1,900 步/秒；可作为 AMD 的对照，也可随时 STOP 把机器让给 Unity。当前是狂暴模式（140 W）+ 核显；A20 基准 2,605–2,640 / update 41 s；狂暴相对游戏模式（文档 2,511 / 42.4 s）只快 4–5%，训练功耗 59–76 W、温度到 87 °C，未触及 140 W 上限，**没有为速度开狂暴的必要，游戏模式足够；在意温度/噪音可切回游戏模式，速度基本不变**。之前办公模式 + 独显直连下 A0 只有 780–835 步/秒。
+- **AMD Radeon Cloud A0 训练已完成**（2026-12-06 14:52 起，20:28 抓取）：实例 `rgapi-one-click-52003-7b053882`（W7900D 48 GB × 16 核，ROCm 7.2.4 / PyTorch 2.10.0），最终 **60,030,976 步**；最终 200 局 A0 0 胜/floor 26.5（max 50）、A20 0 胜/floor 11.9（max 33）。归档 144,634 局里有 **2 个唯一胜局 + 1 个 floor 55 心脏失败**（真实初始卡组，replay 均通过）。权重/日志/归档已回收到 `runs/amd_final/`，监控任务已停止。详见 1.13/1.15。
+- **本机 A0 训练已完成**：`runs/silent_a0` 跑到 30,015,488 步正常退出（18:13），最终评估 A0 0 胜/floor 23.3、A20 0 胜/floor 11.3；`--micro 256 --mem-cap 0.8` 后期约 1,400–2,100 步/秒、峰值 1.77 GB。GPU 已空闲；A0 胜率未达标，暂不切 A20。当前是狂暴模式（140 W）+ 核显；A20 基准 2,605–2,640 / update 41 s；狂暴相对游戏模式（文档 2,511 / 42.4 s）只快 4–5%，训练功耗 59–76 W、温度到 87 °C，未触及 140 W 上限，**没有为速度开狂暴的必要，游戏模式足够；在意温度/噪音可切回游戏模式，速度基本不变**。之前办公模式 + 独显直连下 A0 只有 780–835 步/秒。
 - **A0 → A20 衔接已验证**（详见 1.12）：新 out 用 `--init runs/silent_a0/weights.pt --ascension 20`（推荐，配 `--lr 0.0001`）；或同一 out `--resume --ascension 20`（保留优化器状态）。`--resume` 不带 `--ascension` 时沿用存档里的档位。
+- **本机 A20 人类 HP 差分续训中**（2026-12-07 12:41 起）：由于 AMD 无空闲 GPU，从 `runs/silent_a20_human` 的 1,572,864 步 `--resume --steps 5000000`，约 2,000–2,500 步/秒。2,621,440 步（200 局/档）：A20 sampled 12.61 / greedy **14.26**（max 33），A0 sampled **26.76（1/200 胜）** / greedy 27.48；A20 仍 0 胜。
 - 第一次 A20 基线（完整 token 路径，3.54M 步，未存盘）日志在 `runs/silent_a20_tree_k4_attempt1_dense/`；2.1M 步评估：采样 6.89 层 / 贪心 6.97 层，胜率 0。
 - **停止方法**：在 `--out` 目录里放一个名为 `STOP` 的文件，它在当前 iteration 做完后存盘退出（后台进程收不到 Ctrl+C，这一点已实测）。意外断电/硬杀最多丢 1M 步（约 8 分钟）。
 - **看进度**：`tail -5 runs/silent_a0/train.log`；`log.jsonl` 里带 `"eval"` 的行是评估（`asc` 区分 0/20），带 `tokens`/`micro_min` 的是每轮更新实际承载的量。
@@ -290,8 +354,8 @@
 
 ## 3. 下一步
 
-- **AMD（当前主训练）**：60M A0 跑到 22:45 自动销毁前；看 `log.jsonl` 里 `asc=0` 的评估，A0 采样胜率稳定在 ~80% 后放 `STOP`，再从 `/workspace/runs/silent_a0/weights.pt` 用 `--ascension 20` 起 A20（同一实例或换新实例，`/workspace` 持久化）。详见 1.13。
-1. **本机 A0 阶段 → A20 阶段**：A0 跑到 30M，或 A0 采样胜率（200 局、固定种子）稳定在 ~80% 后放 `STOP`；然后从 A0 权重热启动 A20：
+- **AMD 60M 已完成，0 eval 胜但归档有 2 个唯一胜局 + 1 个心脏失败**：下一步优先用 `runs/amd_final/wins/`、`act4.jsonl`、`top50.jsonl` 做自模仿/行为克隆和后期课程，而不是直接切 A20；固定 eval 200 局对 ~0.001–0.005% 的胜率样本太小。详见 1.15。
+1. **本机 A0 阶段已完成（30M），但胜率未达标，暂不切 A20**：最终评估 A0/A20 均 0 胜，未满足“胜率高了切 A20”；A20 热启动命令保留如下，等 A0 胜率或 AMD 60M 对照有结论后再执行：
 
    ```
    python examples/silent_a20/train.py --steps 100000000 --out runs/silent_a20 \
@@ -324,7 +388,8 @@
 | Linux 验证包 | `pack/sts_linux_check.tar.gz`（`bash sts_linux_check/linux_check.sh [--with-torch]`） |
 | CUDA 图管理器 | `sts-lightspeed-toolkit/examples/silent_a20/graphs.py` |
 | 第一次尝试（完整 token 路径，已停） | `sts-lightspeed-toolkit/runs/silent_a20_tree_k4_attempt1_dense/` |
-| 当前 A0 训练 | `sts-lightspeed-toolkit/runs/silent_a0/`（`train.log`、`log.jsonl`、`weights.pt`、`milestones/`） |
+| 本机 A0 训练（已完成 30M） | `sts-lightspeed-toolkit/runs/silent_a0/`（`train.log`、`log.jsonl`、`weights.pt`、`milestones/`） |
+| AMD 60M 最终数据 | `sts-lightspeed-toolkit/runs/amd_final/`（权重、日志、144,634 局归档、`wins/`、`act4.jsonl`、`top50.jsonl`） |
 | A20 阶段（待启动） | `sts-lightspeed-toolkit/runs/silent_a20/` |
 | 合并前仓库备份 | `.git-backup/`（旧 `.git`、bundle、恢复说明） |
 | core 版本串 | `sts-lightspeed-toolkit/sim/CORE_VERSION` |
