@@ -154,40 +154,75 @@ def main():
 
     tmpdir = out / ".incoming"
     wpath = tmpdir / "weights.pt"
-    size, dt = download(weights_url, wpath)
+    tpath = tmpdir / "train_state.pt"
     import torch
-    w = torch.load(wpath, map_location="cpu", weights_only=True)
-    step = int(w.get("steps", -1))
-    asc = int(w.get("ascension", -1))
+
+    def pull(path, url, retries=3):
+        """Download and load one file; a save in progress can leave a partial/corrupt copy."""
+        last_err = None
+        for attempt in range(1, retries + 1):
+            size, dt = download(url, path)
+            try:
+                return torch.load(path, map_location="cpu", weights_only=True), size, dt
+            except Exception as e:      # noqa: BLE001 - a mid-save file can fail to load
+                last_err = e
+                if attempt < retries:
+                    time.sleep(2)
+        raise last_err
+
+    # train_state first: it is the big file, so a save during its download is usually followed by
+    # an equally new weights.pt.  The remaining race window is only the short weights fetch.
+    try:
+        t, tsize, tdt = pull(tpath, train_url)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            say("skip: train_state.pt not written yet")
+            return 0
+        raise
+    tstep, tasc = int(t.get("step", -1)), int(t.get("ascension", -1))
+    w, size, dt = pull(wpath, weights_url)
+    step, asc = int(w.get("steps", -1)), int(w.get("ascension", -1))
     agent_sd = w.get("agent") or {}
     params = sum(v.numel() for v in agent_sd.values())
+
+    # The trainer writes weights.pt then train_state.pt; a fetch can straddle that save.  Re-pull
+    # whichever side is older until both describe the same step instead of failing the whole run.
+    for attempt in range(4):
+        if tstep == step:
+            break
+        say(f"warn: checkpoint pair raced (weights {step:,}, train_state {tstep:,}), retrying")
+        time.sleep(2)
+        if tstep > step:
+            w, size, dt = pull(wpath, weights_url)
+            step, asc = int(w.get("steps", -1)), int(w.get("ascension", -1))
+            agent_sd = w.get("agent") or {}
+            params = sum(v.numel() for v in agent_sd.values())
+        else:
+            t, tsize, tdt = pull(tpath, train_url)
+            tstep, tasc = int(t.get("step", -1)), int(t.get("ascension", -1))
+    if tstep != step:
+        say(f"error: checkpoint pair still inconsistent after retries (weights {step}, train_state {tstep})")
+        return 1
     if step < 0:
         say(f"error: weights.pt has no step (keys {sorted(w)})")
-        return 1
-    runlog = fetch_log(base, out)
-    if step <= last_step:
-        say(f"no new checkpoint: step {step:,} (last {last_step:,}); {log_summary(runlog)}")
-        return 0
-    if not (3_000_000 <= params <= 20_000_000):
-        say(f"error: unexpected state-dict tensor count {params:,}")
-        return 1
-
-    dst = out / f"{step // 1_000_000:04d}M_{step}"
-    dst.mkdir(parents=True, exist_ok=True)
-    dst_weights = dst / "weights.pt"
-    wpath.replace(dst_weights)
-    wsha = sha256(dst_weights)
-
-    tsize, tdt = download(train_url, dst / "train_state.pt")
-    t = torch.load(dst / "train_state.pt", map_location="cpu", weights_only=True)
-    tstep = int(t.get("step", -1))
-    tasc = int(t.get("ascension", -1))
-    if tstep != step:
-        say(f"error: train_state step {tstep} != weights step {step}")
         return 1
     if tasc != asc:
         say(f"error: train_state ascension {tasc} != weights ascension {asc}")
         return 1
+    if not (3_000_000 <= params <= 20_000_000):
+        say(f"error: unexpected state-dict tensor count {params:,}")
+        return 1
+
+    runlog = fetch_log(base, out)
+    if step <= last_step:
+        say(f"no new checkpoint: step {step:,} (last {last_step:,}); {log_summary(runlog)}")
+        return 0
+
+    dst = out / f"{step // 1_000_000:04d}M_{step}"
+    dst.mkdir(parents=True, exist_ok=True)
+    wpath.replace(dst / "weights.pt")
+    tpath.replace(dst / "train_state.pt")
+    wsha = sha256(dst / "weights.pt")
     tsha = sha256(dst / "train_state.pt")
 
     summary = log_summary(runlog)
