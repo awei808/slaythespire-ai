@@ -1,0 +1,359 @@
+"""Build combat scenarios from SlayTheData Silent A20 wins.
+
+The human records have no combat actions, but they do have, per fight: the encounter, damage, turns and
+the floors where potions were used, plus the final deck/relics and every logged acquisition.  This script
+reconstructs the state *before* each fight (reverse-applying later card events) and writes one JSON line per
+fight for ``train_combat.py``.
+
+    python examples/silent_a20/human_fights.py --data D:/slaythespire-ai/data/sts_human/A20runs.json \
+        --out D:/slaythespire-ai/data/sts_human/fights_a20.jsonl --report
+
+Reconstruction is deliberately conservative: a fight is skipped when a later event/transform/boss relic makes
+the pre-fight deck ambiguous, when a card/relic/potion name has no simulator id, or when the record is an event
+fight.  ``--report`` prints how many fights survive and why the rest were dropped.
+"""
+import argparse
+import json
+import re
+import sys
+from collections import Counter
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[1] / "bindings"))
+from sts_rl import native  # noqa: E402
+
+CARD_NAMES, CARD_IDS = native.CARD_NAMES, native.CARD_IDS
+RELIC_NAMES, POTION_NAMES = native.RELIC_NAMES, native.POTION_NAMES
+ENCOUNTER_NAMES = native.ENCOUNTER_NAMES
+ROOM = {name: i for i, name in enumerate(native.ROOM_NAMES)}
+SILENT_START = {"Ring of the Snake"}
+
+
+def norm(s):
+    s = str(s).lower().replace("+", " ").replace("'", "").replace("-", " ").replace("_", " ")
+    return re.sub(r"[^a-z0-9]+", "", s)
+
+
+def card_table():
+    tab = {}
+    for i, (disp, idd) in enumerate(zip(CARD_NAMES, CARD_IDS)):
+        for key in (disp, idd):
+            tab.setdefault(norm(key), i)
+    # The human file uses the internal starter ids; the display table has four Strike/Defend variants.
+    tab[norm("Strike_G")] = next(i for i, x in enumerate(CARD_IDS) if x == "Strike_G")
+    tab[norm("Defend_G")] = next(i for i, x in enumerate(CARD_IDS) if x == "Defend_G")
+    tab[norm("AscendersBane")] = next(i for i, x in enumerate(CARD_IDS) if x == "AscendersBane")
+    return tab
+
+
+CARD = card_table()
+RELIC = {norm(n): i for i, n in enumerate(RELIC_NAMES)}
+POTION = {norm(n): i for i, n in enumerate(POTION_NAMES)}
+RELIC_ALIASES = {
+    "NeowsBlessing": "Neows Lament", "Snake Skull": "Snecko Skull", "Paper Crane": "Paper Krane",
+    "Toxic Egg 2": "Toxic Egg", "Frozen Egg 2": "Frozen Egg", "Molten Egg 2": "Molten Egg",
+    "Boot": "The Boot", "WingedGreaves": "Wing Boots", "Sling": "Sling Of Courage",
+    "CultistMask": "Cultist Headpiece", "GremlinMask": "Gremlin Visage", "NlothsMask": "Nloths Gift",
+}
+for a, b in RELIC_ALIASES.items():
+    RELIC[norm(a)] = RELIC[norm(b)]
+POTION_ALIASES = {"GamblersBrew": "Gamblers Brew", "SteroidPotion": "Flex Potion", "LiquidBronze": "Liquid Bronze",
+                  "EssenceOfSteel": "Essence Of Steel", "EssenceOfDarkness": "Essence Of Darkness",
+                  "BlessingOfTheForge": "Blessing Of The Forge", "BottledMiracle": "Bottled Miracle"}
+for a, b in POTION_ALIASES.items():
+    if norm(b) in POTION:
+        POTION[norm(a)] = POTION[norm(b)]
+ENCOUNTER = {norm(n): i for i, n in enumerate(ENCOUNTER_NAMES)}
+ENCOUNTER_ALIASES = {
+    "2 Louse": "Two Louse", "3 Louse": "Three Louse", "2 Thieves": "Two Thieves", "3 Byrds": "Three Byrds",
+    "3 Sentries": "Three Sentries", "3 Darklings": "Three Darklings", "3 Shapes": "Three Shapes",
+    "4 Shapes": "Four Shapes", "3 Cultists": "Three Cultist", "2 Fungi Beasts": "Two Fungi Beasts",
+    "Sphere and 2 Shapes": "Sphere And Two Shapes", "2 Orb Walkers": "Orb Walker",
+    "Masked Bandits": "MASKED_BANDITS_EVENT", "Colosseum Slavers": "COLOSSEUM_EVENT_SLAVERS",
+    "Colosseum Nobs": "COLOSSEUM_EVENT_NOBS", "The Mushroom Lair": "MUSHROOMS_EVENT",
+    "Mind Bloom Boss Battle": "AUTOMATON",
+}
+for a, b in ENCOUNTER_ALIASES.items():
+    if norm(b) in ENCOUNTER:
+        ENCOUNTER[norm(a)] = ENCOUNTER[norm(b)]
+
+
+def base_card(name):
+    return re.sub(r"\+\d*$", "", str(name or ""))
+
+
+def card_of(name):
+    n = str(name or "")
+    up = bool(re.search(r"\+\d*$", n))
+    return CARD.get(norm(base_card(n))), int(up)
+
+
+def relic_of(name):
+    return RELIC.get(norm(name))
+
+
+def bot_of(name):
+    return POTION.get(norm(name))
+
+
+def load_runs(path):
+    x = json.load(open(path, encoding="utf-8"))
+    runs = []
+    for i in range(len(x["play_id"])):
+        if x["character_chosen"][str(i)] != "THE_SILENT" or not x["victory"][str(i)]:
+            continue
+        if x["ascension_level"][str(i)] != 20 or x["floor_reached"][str(i)] != 57:
+            continue
+        if len(x["path_taken"][str(i)]) != 53 or len(x["current_hp_per_floor"][str(i)]) != 56:
+            continue
+        runs.append({k: x[k][str(i)] for k in x})
+    return runs
+
+
+def room_of(run, floor):
+    # path_per_floor is aligned with the floor number (path_taken omits boss-treasure floors).
+    path = run.get("path_per_floor") or []
+    if 1 <= floor <= len(path):
+        r = path[floor - 1]
+        if r == "M":
+            return ROOM["MONSTER"]
+        if r == "E":
+            return ROOM["ELITE"]
+        if r == "B":
+            return ROOM["BOSS"]
+    path = run.get("path_taken") or []
+    if 1 <= floor <= len(path):
+        r = path[floor - 1]
+        if r in ("M", "E", "BOSS"):
+            return ROOM["MONSTER"] if r == "M" else ROOM["ELITE"] if r == "E" else ROOM["BOSS"]
+    return None
+
+
+def remove_one(deck, cid, up):
+    for want in (up, 1 - up):
+        for i, (c, u) in enumerate(deck):
+            if c == cid and u == want:
+                deck.pop(i)
+                return True
+    return False
+
+
+def down_one(deck, cid):
+    for i, (c, u) in enumerate(deck):
+        if c == cid and u:
+            deck[i] = (c, 0)
+            return True
+    return False
+
+
+def deck_at(run, floor):
+    """The deck immediately before floor's fight, or None when a later event makes it ambiguous."""
+    deck = []
+    for name in run.get("master_deck") or []:
+        cid, up = card_of(name)
+        if cid is None:
+            return None
+        deck.append((cid, up))
+
+    # events after the fight; reverse them from the final deck
+    for c in run.get("card_choices") or []:
+        if float(c.get("floor", 0) or 0) > floor and (c.get("picked") or "SKIP") != "SKIP":
+            cid, up = card_of(c["picked"])
+            if cid is None or not remove_one(deck, cid, up):
+                return None
+    for f, item in zip(run.get("item_purchase_floors") or [], run.get("items_purchased") or []):
+        if float(f or 0) <= floor:
+            continue
+        cid, up = card_of(item)
+        if cid is not None:                       # a purchased relic/potion is not a deck card
+            if not remove_one(deck, cid, up):
+                return None
+    for f, item in zip(run.get("items_purged_floors") or [], run.get("items_purged") or []):
+        if float(f or 0) > floor:
+            cid, _ = card_of(item)
+            if cid is None:
+                return None
+            deck.append((cid, 0))                  # an upgrade after the removal is not recoverable here
+    for e in run.get("event_choices") or []:
+        f = float(e.get("floor", 0) or 0)
+        if f <= floor:
+            continue
+        if e.get("cards_transformed"):
+            return None                            # the original of a transform is not recorded
+        for name in e.get("cards_obtained") or []:
+            cid, up = card_of(name)
+            if cid is None or not remove_one(deck, cid, up):
+                return None
+        for name in e.get("cards_removed") or []:
+            cid, _ = card_of(name)
+            if cid is None:
+                return None
+            deck.append((cid, 0))
+        for name in e.get("cards_upgraded") or []:
+            cid, _ = card_of(name)
+            if cid is None or not down_one(deck, cid):
+                return None
+    for c in run.get("campfire_choices") or []:
+        if float(c.get("floor", 0) or 0) <= floor or c.get("key") != "SMITH":
+            continue
+        cid, _ = card_of(c.get("data"))
+        if cid is None or not down_one(deck, cid):
+            return None
+    # boss relics that change cards (their choices are not logged per card)
+    for k, br in enumerate(run.get("boss_relics") or []):
+        boss_floor = 17 + 17 * k
+        if boss_floor > floor and br.get("picked") in ("Astrolabe", "Empty Cage", "Pandora's Box"):
+            return None
+    return deck
+
+
+def relics_at(run, floor):
+    out = [relic_of(name) for name in SILENT_START]
+    if any(x is None for x in out):
+        return None
+    for z in run.get("relics_obtained") or []:
+        if float(z.get("floor", 0) or 0) < floor:
+            rid = relic_of(z.get("key"))
+            if rid is None:
+                return None
+            out.append(rid)
+    for e in run.get("event_choices") or []:
+        if float(e.get("floor", 0) or 0) < floor:
+            for name in e.get("relics_obtained") or []:
+                rid = relic_of(name)
+                if rid is None:
+                    return None
+                out.append(rid)
+            for name in e.get("relics_lost") or []:
+                rid = relic_of(name)
+                if rid is not None:
+                    out = [x for x in out if x != rid]
+    for f, item in zip(run.get("item_purchase_floors") or [], run.get("items_purchased") or []):
+        if float(f or 0) < floor and relic_of(item) is not None:
+            out.append(relic_of(item))
+    for k, br in enumerate(run.get("boss_relics") or []):
+        if 17 + 17 * k < floor and br.get("picked"):
+            rid = relic_of(br["picked"])
+            if rid is None:
+                return None
+            out.append(rid)
+    # Neow relics whose acquisition is not logged elsewhere
+    nb = run.get("neow_bonus") or ""
+    unaccounted = [relic_of(x) for x in (run.get("relics") or []) if relic_of(x) is not None and
+                   relic_of(x) not in out]
+    if nb == "THREE_ENEMY_KILL" and relic_of("Neows Lament") not in out:
+        out.append(relic_of("Neows Lament"))
+    elif nb in ("BOSS_RELIC", "RANDOM_COMMON_RELIC", "ONE_RARE_RELIC", "THREE_SMALL_POTIONS"):
+        if unaccounted:
+            out.append(unaccounted[0])
+    seen, dedup = set(), []
+    for x in out:
+        if x is not None and x not in seen:
+            seen.add(x)
+            dedup.append(x)
+    return dedup
+
+
+def potions_at(run, floor):
+    inv = []
+    for z in run.get("potions_obtained") or []:
+        if float(z.get("floor", 0) or 0) < floor:
+            pid = bot_of(z.get("key"))
+            if pid is None:
+                return None
+            if len(inv) < 2:
+                inv.append(pid)
+    for f in run.get("potions_floor_usage") or []:
+        if float(f or 0) < floor and inv:
+            inv.pop()
+    return inv
+
+
+def fights(run, run_index, dropped):
+    hp = run.get("current_hp_per_floor") or []
+    mh = run.get("max_hp_per_floor") or []
+    gold = run.get("gold_per_floor") or []
+    dmg = run.get("damage_taken") or []
+    by_floor = Counter(int(d["floor"]) for d in dmg)
+    out = []
+    for d in dmg:
+        floor = int(d["floor"])
+        act = 1 if floor <= 17 else 2 if floor <= 34 else 3 if floor <= 52 else 4
+        if by_floor[floor] != 1 or floor < 1 or floor - 2 >= len(hp):
+            dropped["multi_or_floor"] += 1
+            continue
+        room = room_of(run, floor)
+        if room is None:
+            dropped["not_combat_room"] += 1
+            continue
+        enc = ENCOUNTER.get(norm(d.get("enemies")))
+        if enc is None or enc == 0:
+            dropped["encounter"] += 1
+            continue
+        deck = deck_at(run, floor)
+        if deck is None:
+            dropped["deck_ambiguous"] += 1
+            continue
+        relics = relics_at(run, floor)
+        if relics is None or any(r <= 0 for r in relics) or len(relics) > 30:
+            dropped["relic_name"] += 1
+            continue
+        if not 10 <= len(deck) <= 80:
+            dropped["deck_size"] += 1
+            continue
+        potions = potions_at(run, floor)
+        if potions is None:
+            dropped["potion_name"] += 1
+            continue
+        if floor == 1:
+            # floor 1 has no previous row; the pre-fight state is after Neow, before the first combat
+            hp_before = int(hp[0] + d.get("damage", 0))
+            max_hp = int(mh[0])
+        else:
+            hp_before = int(hp[floor - 2])
+            max_hp = int(mh[floor - 2])
+        if hp_before <= 0 or max_hp <= 0 or hp_before > max_hp or max_hp > 150:
+            dropped["hp"] += 1
+            continue
+        before_gold = int(gold[floor - 2]) if floor >= 2 and floor - 2 < len(gold) else 0
+        hp_after = int(hp[floor - 1]) if floor - 1 < len(hp) else 0
+        pcount = sum(1 for x in run.get("potions_floor_usage") or [] if int(x) == floor)
+        out.append({
+            "run": run_index, "seed": (int(run.get("seed_played") or 0) ^ (floor * 0x9E3779B97F4A7C15)) & ((1 << 64) - 1),
+            "floor": floor, "act": act, "room": room, "encounter": enc,
+            "hp": hp_before, "max_hp": max_hp, "gold": before_gold, "character": "SILENT",
+            "deck": [[c, u] for c, u in deck], "relics": [[r, 0] for r in relics], "potions": potions,
+            "human_damage": float(d.get("damage", 0)), "human_hp_loss": max(0, hp_before - hp_after),
+            "human_turns": float(d.get("turns", 0)), "human_potions": pcount,
+        })
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--data", default=str(HERE.parents[2] / "data" / "sts_human" / "A20runs.json"))
+    ap.add_argument("--out", default=str(HERE.parents[2] / "data" / "sts_human" / "fights_a20.jsonl"))
+    ap.add_argument("--max-runs", type=int, default=0)
+    ap.add_argument("--report", action="store_true")
+    a = ap.parse_args()
+    runs = load_runs(a.data)
+    if a.max_runs:
+        runs = runs[:a.max_runs]
+    dropped = Counter()
+    rows = []
+    for i, run in enumerate(runs):
+        rows += fights(run, i, dropped)
+    Path(a.out).parent.mkdir(parents=True, exist_ok=True)
+    with open(a.out, "w", encoding="utf-8") as f:
+        for r in rows:
+            f.write(json.dumps(r) + "\n")
+    print(f"runs {len(runs)} fights {len(rows)} -> {a.out}", flush=True)
+    if a.report:
+        print("dropped", dropped, flush=True)
+        print("by act", Counter(r["act"] for r in rows), flush=True)
+        print("by encounter top", Counter(r["encounter"] for r in rows).most_common(10), flush=True)
+
+
+if __name__ == "__main__":
+    main()
