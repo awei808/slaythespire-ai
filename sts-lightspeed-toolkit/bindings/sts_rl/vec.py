@@ -4,7 +4,7 @@ from typing import List, Optional
 import numpy as np
 
 from . import native
-from .rewards import RewardConfig
+from .rewards import RewardConfig, relic_ids
 from .seeds import run_seed
 
 
@@ -70,14 +70,20 @@ class StsVecEnv:
         bad = ~v.mask[np.arange(self.n), actions].astype(bool)
         if bad.any():   # checked before stepping, so a caught error leaves every slot and its return unchanged
             raise ValueError(f"{int(bad.sum())} actions were not valid (slots {np.flatnonzero(bad)[:8].tolist()})")
+        need_relics = bool(self.reward_config.relic or self.reward_config.boss_relic)
         before = v.obs[:, :NG].copy()
+        before_relics = relic_ids(v.obs) if need_relics else None
         v.step(actions)
         term, trunc, won = v.terminated.astype(bool), v.truncated.astype(bool), v.won.astype(bool)
         ended = term | trunc
         after = v.obs[:, :NG].copy()
+        after_relics = relic_ids(v.obs) if need_relics else None
         if ended.any():
             after[ended] = v.final_obs[ended, :NG]
-        reward = self.reward_config.compute(before, after, won, term & ~won, actions == native.ACT_END_TURN)
+            if need_relics:
+                after_relics[ended] = relic_ids(v.final_obs[ended])
+        reward = self.reward_config.compute(before, after, won, term & ~won, actions == native.ACT_END_TURN,
+                                            before_relics=before_relics, after_relics=after_relics)
         self._ret += reward
         self._len += 1
         self.total_steps += self.n

@@ -1,4 +1,4 @@
-"""Checks of the reward shaping knobs (per-act weights and the turn cost).
+"""Checks of the reward shaping knobs (per-act weights, turn cost, combat base and relics).
 
     python verify/reward_check.py
 """
@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bindings"))
-from sts_rl import RewardConfig  # noqa: E402
+from sts_rl import RewardConfig, native  # noqa: E402
 
 N = 16
 
@@ -39,6 +39,13 @@ def main():
     r = c.compute(b, a, zero(3), zero(3))
     assert np.allclose(r, [-0.3 * 10 / 70, -0.15 * 10 / 70, -0.05 * 10 / 70])
 
+    # human hp reference: paid only when the floor goes up; above the human line pays, below costs
+    c = RewardConfig(floor=0.0, human_hp=0.5, human_hp_by_floor=(0.5, 0.4))
+    b = np.stack([row(floor=1, hp=60, max_hp=100), row(floor=2, hp=60, max_hp=100), row(floor=1, hp=30, max_hp=100)])
+    a = np.stack([row(floor=2, hp=60, max_hp=100), row(floor=2, hp=30, max_hp=100), row(floor=2, hp=30, max_hp=100)])
+    r = c.compute(b, a, zero(3), zero(3))
+    assert np.allclose(r, [0.1, 0.0, -0.05])
+
     # turn: paid on the end-turn action only; 20 * step is "one turn costs twenty steps"
     c = RewardConfig(step=-0.0005, turn=-0.01)
     r = c.compute(np.stack([row()] * 2), np.stack([row()] * 2), zero(2), zero(2), np.array([True, False]))
@@ -51,6 +58,37 @@ def main():
     a = np.stack([row(floor=6, hp=63), row(floor=5, hp=70)])
     r = c.compute(b, a, np.array([True, False]), np.array([False, True]))
     assert np.allclose(r, [0.1 + 0.5 * (-7 / 70) + 1.0, -0.5])
+
+    # every fight pays the combat base; elite/boss are optional extra bonuses
+    c = RewardConfig(combat=0.05)
+    b = np.stack([row(in_battle=1, room=0), row(in_battle=1, room=4), row(in_battle=1, room=7)])
+    a = np.stack([row(in_battle=0), row(in_battle=0), row(in_battle=0)])
+    assert np.allclose(c.compute(b, a, zero(3), zero(3)), 0.05)
+    c = RewardConfig(combat=0.05, elite=0.2, boss=0.5)
+    assert np.allclose(c.compute(b, a, zero(3), zero(3)), [0.05, 0.25, 0.55])
+
+    # relic: pay new ids once; boss-tier ids use boss_relic; removal pays nothing
+    boss_id = next(i + 1 for i, f in enumerate(native.RELIC_FACTS) if f[3] > 0)
+    plain_id = 1
+    assert native.RELIC_FACTS[plain_id - 1][3] == 0
+    c = RewardConfig(relic=0.15, boss_relic=0.45)
+    b_rel = np.zeros((4, 4), np.int64)
+    a_rel = b_rel.copy()
+    a_rel[0, 0] = plain_id
+    a_rel[1, 0] = boss_id
+    a_rel[2, :2] = [plain_id, boss_id]
+    b_rel[3, 0] = plain_id          # removed: no reward
+    r = c.compute(np.stack([row()] * 4), np.stack([row()] * 4), zero(4), zero(4),
+                  before_relics=b_rel, after_relics=a_rel)
+    assert np.allclose(r, [0.15, 0.45, 0.60, 0.0])
+
+    # full observations are accepted too: the relic block is read automatically
+    off, rows, width = native.OBS_LAYOUT["relics"]
+    o0 = np.zeros((2, native.OBS_SIZE), np.float32)
+    o1 = o0.copy()
+    o1[0, off] = plain_id
+    o1[1, off] = boss_id
+    assert np.allclose(c.compute(o0, o1, zero(2), zero(2)), [0.15, 0.45])
     print("reward check: OK")
 
 
