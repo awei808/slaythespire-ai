@@ -128,8 +128,9 @@ namespace sts {
 
         // ***********************
 
-        void heal(int amount);
-        void addBlock(int amount);
+        void heal(BattleContext &bc, int amount);       // scaled by the run's training modifier
+        void addBlock(BattleContext &bc, int amount);   // scaled by the run's training modifier
+        void scaleHpForModifier(const BattleContext &bc);  // after a spawn or a fixed max-HP reset
         void die(BattleContext &bc);
         void suicideAction(BattleContext &bc);
 

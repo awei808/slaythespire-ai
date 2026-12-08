@@ -21,6 +21,7 @@ from sts_rl import N_ACTIONS, native  # noqa: E402
 
 from agent import EmbedAgent, no_unpick, token_keep  # noqa: E402
 from graphs import GraphedPolicy  # noqa: E402
+from ppo import FIXED_TOKENS  # noqa: E402
 
 
 def states(limit):
@@ -56,7 +57,7 @@ def main():
             d, v = agent.dist_value(o, m, keep=keep)
         return d.logits[m].float(), v.float()
 
-    dense_tokens = 7 + sum(GraphedPolicy.MAX_KEEP)
+    dense_tokens = FIXED_TOKENS + sum(GraphedPolicy.MAX_KEEP)
     print(f"{len(obs):,} states from the archived runs; tokens the dense path computes per state: {dense_tokens}")
     ok = True
     exact = 0.0
@@ -69,7 +70,7 @@ def main():
                 keep = token_keep(obs[idx])
                 a, b = run(idx), run(idx, keep=keep, amp=amp)
                 worst = max(worst, (a[0] - b[0]).abs().max().item(), (a[1] - b[1]).abs().max().item())
-                tokens, n = tokens + 8 + sum(keep), n + 1
+                tokens, n = tokens + FIXED_TOKENS + sum(keep), n + 1
             ok &= worst < tol
             exact = max(exact, worst) if not amp else exact
             print(f"  {mode:5s} mode, {'bf16' if amp else 'fp32'}: largest difference over valid actions' log-probs and "

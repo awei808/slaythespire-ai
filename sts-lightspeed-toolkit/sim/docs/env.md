@@ -11,8 +11,9 @@ Any ascension from 0 to 20 is accepted; A1 to A19 are best effort.
 
 Most users want the Python package `bindings/sts_rl` (below). The native module underneath:
 
-- `Env.reset(seed, ascension, final_act=True, character="ironclad")` (a name, case-free, `THE_SILENT` too, or an
-  index into `CHARACTERS`), `character`, `step(a) -> bool` (False: the action is not valid; nothing changes),
+- `Env.reset(seed, ascension, final_act=True, character="ironclad", start_cards=(), start_thin=False, modifier=0)`
+  (a name, case-free, `THE_SILENT` too, or an index into `CHARACTERS`), `character`, `step(a) -> bool` (False: the
+  action is not valid; nothing changes),
   `observe() -> float32[OBS_SIZE]`, `mask() -> uint8[N_ACTIONS]`, `clone()`, `episode()` (the run so far, see
   "Episode log"), `record` (keep the episode log; default on), `done`, `won`, `lost`, `floor`, `seed`, `steps`.
 - `VecEnv(n, ascension, threads=1, max_steps=0, final_act=True, record=True, characters=None)`: `characters` is
@@ -52,6 +53,11 @@ logger.log(stats.to_scalars())                  # win_rate, floor_mean, death_fl
 
 - `StsVecEnv(..., start_share=0.5, start_max=6)`: training option, not the real game (off by default). That share of runs starts with one random rare and two random uncommons of the class in the deck, plus random class cards up to `start_max` in all, chosen from the seed without using the game's RNG. The run records `start_cards`, `sts_rl.replay` reproduces it, and the archive does not keep it, since it cannot be played back.
 - `StsVecEnv(..., thin_share=0.12)`: training option, not the real game (off by default). A further share of runs, apart from `start_share`, starts with two Strikes and two Defends removed. The run records `start_thin`, `sts_rl.replay` reproduces it, and the archive does not keep it.
+- `StsVecEnv(..., modifier_share=0.4)`: training option, not the real game (off by default). That share of runs gets
+  `modifier=1`, scaling every enemy attack, max/current HP, block gain, healing and independently spawned summon by
+  5/6 (slime splits inherit the already-scaled parent HP and are not scaled twice). `set_modifier_share(p)` changes it
+  for new runs only. The flag is sampled from the run seed, recorded in the episode as `modifier`, copied by `fork`,
+  and replayed by `sts_rl.replay`; evaluation uses 0.
 - `StsVecEnv(..., characters="ironclad")`: gymnasium-style vector API over `VecEnv`. Rewards come from
   `RewardConfig` (observation deltas: win, act 4, Heart, per key, loss, per floor, per act, per fight won (`combat`,
   `elite`, `boss`: the battle flag goes 1 -> 0 with the player alive; the room column picks the weight), hp, max hp,
@@ -74,8 +80,8 @@ logger.log(stats.to_scalars())                  # win_rate, floor_mean, death_fl
 ## Episode log and observability
 
 With `record` on (default) each run keeps a log in C++ (`Env.h` `Episode`), cheap enough to leave on (~8% of raw
-C++ throughput; Python-side throughput is unchanged). A finished run's dict has: `seed`, `ascension`, `final_act`,
-`won` / `lost` / `truncated`, `steps`, `floor`, `act`, `hp`, `max_hp`, `gold`, `potions_used`, the final `deck` and
+C++ throughput; Python-side throughput is unchanged). A finished run's dict has: `seed`, `ascension`, `modifier`,
+`final_act`, `won` / `lost` / `truncated`, `steps`, `floor`, `act`, `hp`, `max_hp`, `gold`, `potions_used`, the final `deck` and
 `relics`, `cards_added` / `cards_removed` / `upgrades` (each with floor, act, card, source: neow, event, reward, shop,
 rest, combat, boss_chest, treasure; and the event), `card_offers` (cards shown and the one `picked`, or None for a skip),
 `relics_gained`, `path` (each floor: room, event, encounter, hp before / after, turns), `death` (floor, act, room,

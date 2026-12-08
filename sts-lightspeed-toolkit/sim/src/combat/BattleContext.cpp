@@ -46,6 +46,7 @@ void BattleContext::init(const GameContext &gc, MonsterEncounter encounterToInit
     watcher::initBattle(*this, gc);
 
     ascension = gc.ascension;
+    modifier = gc.modifier;
     outcome = Outcome::UNDECIDED;
     inputState = InputState::EXECUTING_ACTIONS;
     miscBits.reset();

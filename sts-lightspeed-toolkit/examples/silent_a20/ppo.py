@@ -9,7 +9,8 @@ from rollout import Rollout, returns
 from tree import Tree
 
 
-FIXED_TOKENS = 7     # cls, global, the four piles, the flat observation: the token groups that never change size
+FIXED_TOKENS = 6     # cls, global, the three pooled piles (deck/discard/exhaust), the flat observation
+DENSE_TOKENS = 194   # the same plus every slot of every variable group, including one token per draw-pile card
 
 
 def batch_key(ro):
@@ -24,7 +25,8 @@ def batch_key(ro):
         return (o[..., off:off + rows * w].reshape(*o.shape[:2], rows, w)[..., 0] > 0).sum(-1)
 
     relics, choices = filled("relics", L["relics"][1]), filled("choices", L["choices"][1])
-    tokens = FIXED_TOKENS + relics + filled("hand", 10) + filled("monsters", 5) + choices + (o[..., 17:22] > 0).sum(-1)
+    tokens = (FIXED_TOKENS + relics + filled("hand", 10) + filled("monsters", 5) + choices
+              + (o[..., 17:22] > 0).sum(-1) + filled("draw", L["draw"][1]))
     dev = ro.rew.device
     return (torch.as_tensor((o[..., 7] > 0) * 1000 + relics * 10 + choices, dtype=torch.int64, device=dev).reshape(-1),
             torch.as_tensor(tokens, dtype=torch.int64, device=dev).reshape(-1))
@@ -45,7 +47,8 @@ def slices(n, tc, micro, budget):
         u += k
 
 
-def update(agent, opt, ro, adv, vt, tr, micro, amp, device, compact=False, budget=0, graphs=None):
+def update(agent, opt, ro, adv, vt, tr, micro, amp, device, compact=False, budget=0, graphs=None,
+           bc_prior=None, bc_beta=0.0, prior=None):
     """``epochs`` PPO passes over the rollout, in minibatches gathered from ``micro`` samples at a time (the minibatch
     is the optimizer's batch; a micro-batch is what fits next to the activations). The advantages are normalised over
     the rollout. compact: leave out the empty token slots (the same output), alike states in one micro-batch, at most
@@ -77,15 +80,25 @@ def update(agent, opt, ro, adv, vt, tr, micro, amp, device, compact=False, budge
                 o = torch.as_tensor(oi, device=device)
                 m = no_unpick(o, torch.as_tensor(mask[i], dtype=torch.bool, device=device))
                 keep = quantize(token_keep(oi)) if compact else None
-                tokens, smallest, batches = tokens + len(b) * (FIXED_TOKENS + sum(keep) if compact else 75), min(smallest, len(b)), batches + 1
+                tokens, smallest, batches = tokens + len(b) * (FIXED_TOKENS + sum(keep) if compact else DENSE_TOKENS), min(smallest, len(b)), batches + 1
+                if bc_beta and prior is not None:
+                    lp = torch.as_tensor(prior.reshape(-1, N_ACTIONS)[i], device=device)
+                elif bc_prior is not None and bc_beta:
+                    lp = bc_prior.log_prior(oi, mask[i])
+                else:
+                    lp = None
                 if graphs is not None:
                     logits, v = graphs(o, m, keep)
+                    if lp is not None:
+                        logits = logits.float() + bc_beta * lp
                     logp, v = torch.log_softmax(logits, -1), v.float()
                     ent = -(logp.exp() * logp).sum(-1)          # 0 x -1e9 is 0: the masked actions add nothing
                 else:
                     with torch.autocast("cuda", dtype=torch.bfloat16, enabled=amp and device.type == "cuda"):
                         dist, v = agent.dist_value(o, m, keep=keep)
-                    logp, ent, v = dist.logits, dist.entropy(), v.float()
+                    logits = dist.logits.float() + (bc_beta * lp if lp is not None else 0.0)
+                    logp = torch.log_softmax(logits, -1)
+                    ent, v = -(logp.exp() * logp).sum(-1), v.float()
                 a, old = adv[b], logp_old[b]
                 new = logp.gather(1, act[b][:, None]).squeeze(1)      # the new log-probs of the sampled actions
                 ratio = (new - old).exp()
@@ -99,6 +112,39 @@ def update(agent, opt, ro, adv, vt, tr, micro, amp, device, compact=False, budge
             torch.nn.utils.clip_grad_norm_(agent.parameters(), 0.5)
             opt.step()
     return (sums / total).tolist() + [tokens / total, smallest, total / batches]
+
+
+def macro_update(agent, opt_w, ro, device, compact=False, epochs=1, batch=512):
+    """Fit the macro-W readout (agent.w) on the out-of-combat samples of runs that ended during the rollout. The body is
+    detached: W reads the policy's representation and is trained from the run's final floor, while PPO owns the trunk.
+    Returns the mean absolute error in floors, or None when too few labelled samples are in this rollout."""
+    flat = ro.w_mask.reshape(-1)
+    idx = np.flatnonzero(flat)
+    if not len(idx):
+        return None
+    obs = ro.obs.reshape(-1, OBS_SIZE)[idx]
+    target = torch.as_tensor(ro.w_target.reshape(-1)[idx], device=device)
+    for _ in range(max(1, epochs)):
+        perm = torch.randperm(len(idx), device=device)
+        for s in range(0, len(idx), batch):
+            b = perm[s:s + batch].cpu().numpy()
+            o = torch.as_tensor(obs[b], device=device)
+            pred = agent.macro(o, keep=token_keep(obs[b]) if compact else None, detach_body=True)
+            loss = ((pred - target[b]) ** 2).mean()
+            opt_w.zero_grad(set_to_none=True)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(agent.w.parameters(), 1.0)
+            opt_w.step()
+    err, count = 0.0, 0
+    with torch.no_grad():
+        for s in range(0, len(idx), batch):
+            b = np.arange(s, min(s + batch, len(idx)))
+            ob = obs[b]
+            pred = agent.macro(torch.as_tensor(ob, device=device),
+                               keep=token_keep(ob) if compact else None, detach_body=True)
+            err += float((pred - target[b]).abs().sum())
+            count += len(b)
+    return err / max(count, 1) * 56.0
 
 
 def selftest():

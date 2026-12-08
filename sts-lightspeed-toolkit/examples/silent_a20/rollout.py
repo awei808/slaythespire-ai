@@ -20,6 +20,11 @@ class Rollout:
         self.logp, self.v, self.rew, self.cut_v, self.trunc_v = (dev(T, n) for _ in range(5))
         self.cut, self.term, self.trunc = (dev(T, n, dtype=torch.bool) for _ in range(3))
         self.coh = torch.full((T, n), -1, dtype=torch.int64, device=device)   # fork state (group id) of a sample
+        # Macro-W targets: final floor / 56 for the out-of-combat samples of vanilla runs that ended in this rollout
+        # (the modifier is not in the OOC observation). Filled by collect; a run still running stays masked.
+        self.w_target = np.zeros((T, n), np.float32)
+        self.w_mask = np.zeros((T, n), bool)
+        self.prior = None   # [T, n, N_ACTIONS] when a soft BC prior is used: computed once per rollout, not per PPO pass
 
 
 def autocast(device, amp):
@@ -35,7 +40,7 @@ def states(v, node, device):
 
 
 @torch.no_grad()
-def collect(env, tree, agent, ro, amp, device, check=False, compact=False, ooc=None):
+def collect(env, tree, agent, ro, amp, device, check=False, compact=False, ooc=None, bc_prior=None, bc_beta=0.0):
     """Play one rollout with the current policy into ``ro`` (the observation normaliser is left as it is: the samples
     and their update have to see the same inputs). compact: leave out the empty token slots (the same output).
     ooc: optional out-of-combat mask (campfire / card reward), applied before the forward.
@@ -45,6 +50,14 @@ def collect(env, tree, agent, ro, amp, device, check=False, compact=False, ooc=N
     v, T = env.native, ro.T
     ro.coh.fill_(-1)                 # this rollout's marks only
     ro.cut.zero_()
+    ro.w_target.fill(0)
+    ro.w_mask.fill(False)
+    if bc_prior is not None and bc_beta:
+        if ro.prior is None or ro.prior.shape != (T, ro.n, N_ACTIONS):
+            ro.prior = np.zeros((T, ro.n, N_ACTIONS), np.float32)
+    else:
+        ro.prior = None
+    run_start = np.zeros(ro.n, np.int64)   # first sample of the run each slot is in now (0 = before this rollout)
     forks, eps, uniq, by = 0, [], 0, np.zeros((2, 4), np.int64)   # forks, and fights entered: by what the slots are doing
     for t in range(T):
         o, m, row, first, inv = states(v, tree.node, device)      # one state, one forward: the shared-prefix reuse
@@ -57,6 +70,12 @@ def collect(env, tree, agent, ro, amp, device, check=False, compact=False, ooc=N
         with autocast(device, amp):
             dist, val = agent.dist_value(o, m, keep=token_keep(v.obs[first]) if compact else None)
         logp_u, v_u = dist.logits, val.float()
+        if bc_prior is not None and bc_beta:
+            # A KL-style soft prior: adding beta * log p_human to the logits biases the sampled policy toward the human
+            # out-of-combat choice without masking anything. PPO still sees these log-probs, so it can move away.
+            lp = bc_prior.log_prior(v.obs[first], v.mask[first])
+            logp_u = torch.log_softmax(logp_u.float() + bc_beta * lp, -1)
+            dist = torch.distributions.Categorical(logits=logp_u)
 
         ctx = context(v.obs)
         plan = tree.plan(v.mask.sum(1), ctx)
@@ -67,12 +86,17 @@ def collect(env, tree, agent, ro, amp, device, check=False, compact=False, ooc=N
             v_all = v_u.index_select(0, row)
             ro.cut[t - 1, d_t], ro.cut_v[t - 1, d_t] = True, v_all[d_t]   # what the cut branches bootstrap from
             env.fork(src, dst)
+            run_start[dst] = run_start[src]
             tree.forked(src, dst, gi)
             row = row.clone()                      # the copies share the survivor's forward pass
             row[d_t] = row[s_t]
+            if ro.prior is not None:
+                ro.prior[t] = lp.index_select(0, row).cpu().numpy()   # after the fork: PPO reads this, not a recompute
             mem = torch.as_tensor(tree.members(gi), device=device)
             ro.coh[t, mem] = torch.as_tensor(np.repeat(gi, tree.k), device=device)
             forks += len(gi)
+        elif ro.prior is not None:
+            ro.prior[t] = lp.index_select(0, row).cpu().numpy()       # no fork: the prior of each current state
 
         dist = torch.distributions.Categorical(logits=logp_u.index_select(0, row))
         act = dist.sample()
@@ -81,6 +105,14 @@ def collect(env, tree, agent, ro, amp, device, check=False, compact=False, ooc=N
         a = act.cpu().numpy()
         _, rew, term, trunc, info = env.step(a.astype(np.int32))
         eps += info["episodes"]
+        for ep in info["episodes"]:                 # the run's final floor labels its OOC samples in this rollout
+            i = int(ep["slot"])
+            t0 = int(run_start[i])
+            is_ooc = ro.obs[t0:t + 1, i, 7] == 0
+            if int(ep.get("modifier", 0)) == 0:      # W is a vanilla-run readout; the modifier is not in the OOC obs
+                ro.w_target[t0:t + 1, i] = np.where(is_ooc, float(ep["floor"]) / 56.0, 0.0)
+                ro.w_mask[t0:t + 1, i] = is_ooc
+            run_start[i] = t + 1
         ro.rew[t] = torch.as_tensor(rew, device=device)
         ro.term[t], ro.trunc[t] = torch.as_tensor(term, device=device), torch.as_tensor(trunc, device=device)
         if trunc.any():                             # max_steps: over, but not lost

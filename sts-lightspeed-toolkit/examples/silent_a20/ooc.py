@@ -11,13 +11,19 @@ still optimises a valid distribution over the remaining actions (nothing is over
   gold and skip are left alone; when BC prefers skip, the three cards are masked.
 
 Both rules are off unless ``train.py`` / ``play.py`` are given ``--ooc``.
+
+``SoftBCPrior`` is the non-masking counterpart used by ``train.py --bc-prior``: its log-probabilities over the card and
+campfire choices are added to the policy logits with a small weight, so the human choice is a prior that PPO can move
+away from, not a hard constraint. Route choices have no live action mapping (a room type is not a map node) and stay
+out of the soft prior.
 """
 import re
 
 import numpy as np
 import torch
+from torch import nn
 
-from sts_rl import native
+from sts_rl import N_ACTIONS, native
 from sts_rl.obs import N
 
 from human_bc import CardNet
@@ -75,7 +81,13 @@ class CardPrior:
         self.relic_index = _index(self.relics, native.RELIC_NAMES, native.RELIC_NAMES)
 
     def _features(self, obs):
-        """obs: selected reward-screen observations [n, OBS_SIZE] (numpy).  Returns tensors and per-row actions."""
+        """obs: a batch [n, OBS_SIZE] (numpy).  Uses its reward-screen rows and returns their indices in that batch,
+        so the full batch (collect/update) and a pre-filtered one (apply) both work."""
+        screen = obs[:, G_OFF + G_SCREEN].round().astype(np.int64)
+        sel = np.flatnonzero(screen == SCREEN_REWARDS)
+        if not len(sel):
+            return None
+        obs = obs[sel]
         n = obs.shape[0]
         g = obs[:, G_OFF:G_OFF + G_W]
         deck = obs[:, DECK_OFF:DECK_OFF + DECK_ROWS * DECK_W].reshape(n, DECK_ROWS, DECK_W)
@@ -140,21 +152,17 @@ class CardPrior:
                 torch.as_tensor(relic_vec[rows], device=self.device),
                 torch.as_tensor(numeric, device=self.device),
                 torch.as_tensor(opts, dtype=torch.long, device=self.device),
-                rows, acts, skips)
+                sel[rows], acts, skips)
 
     def apply(self, o, m):
-        screen = o[:, G_OFF + G_SCREEN].round().long()
-        sel = torch.nonzero(screen == SCREEN_REWARDS, as_tuple=False).flatten()
-        if sel.numel() == 0:
-            return
-        feat = self._features(o[sel].detach().cpu().numpy())
+        feat = self._features(o.detach().cpu().numpy())
         if feat is None:
             return
         deck, relics, numeric, opts, rows, acts, skips = feat
         with torch.no_grad():
             logits = self.model(deck, relics, numeric, opts).float().cpu().numpy()
         for k, row in enumerate(rows.tolist()):
-            row = int(sel[row])
+            row = int(row)          # absolute index in the batch passed to `_features`
             card_logits, skip_logit = logits[k, :3], logits[k, 3]
             ca = acts[k]
             if skip_logit >= card_logits.max():
@@ -170,6 +178,89 @@ class CardPrior:
                     m[row, int(skips[k])] = False
             if not bool(m[row].any()):          # never leave a state with no legal action
                 m[row, int(ca[0])] = True
+
+    def log_prior(self, o, mask):
+        """Soft prior for the same reward screens: [n, N_ACTIONS] log-probabilities, 0 elsewhere. It is added to the
+        policy logits (``beta * log_prior``) instead of masking actions, so PPO can still move away from it."""
+        out = np.zeros((len(o), N_ACTIONS), np.float32)
+        feat = self._features(o)
+        if feat is None:
+            return out
+        deck, relics, numeric, opts, rows, acts, skips = feat
+        with torch.no_grad():
+            logits = self.model(deck, relics, numeric, opts).float().cpu().numpy()
+        for k, row in enumerate(rows.tolist()):
+            choices = [(int(a), float(z)) for a, z in zip(acts[k], logits[k, :3])]
+            if skips[k] >= 0:
+                choices.append((int(skips[k]), float(logits[k, 3])))
+            choices = [(a, z) for a, z in choices if a < N_ACTIONS and mask[row, a]]
+            if not choices:
+                continue
+            z = np.array([z for _, z in choices], np.float64)
+            z -= z.max()
+            lp = z - np.log(np.exp(z).sum())
+            for (a, _), p in zip(choices, lp):
+                out[row, a] = p
+        return out
+
+
+class CampfirePrior:
+    """The human BC campfire model as a soft prior: REST / SMITH / RECALL from the same seven state numbers."""
+
+    def __init__(self, path, device):
+        ck = torch.load(path, map_location="cpu", weights_only=True)
+        self.device = device
+        self.model = nn.Sequential(nn.Linear(7, 64), nn.ReLU(), nn.Linear(64, 3))
+        self.model.load_state_dict(ck["state"])
+        self.model.to(device).eval()
+        self.choices = list(ck.get("choices", ("REST", "SMITH", "RECALL")))
+
+    def log_prior(self, o, mask):
+        out = np.zeros((len(o), N_ACTIONS), np.float32)
+        screen = o[:, G_OFF + G_SCREEN].round().astype(np.int64)
+        rows = np.flatnonzero(screen == SCREEN_REST)
+        if not len(rows):
+            return out
+        g = o[rows, G_OFF:G_OFF + G_W]
+        deck = o[rows, DECK_OFF:DECK_OFF + DECK_ROWS * DECK_W].reshape(-1, DECK_ROWS, DECK_W)
+        relics = o[rows, RELIC_OFF:RELIC_OFF + RELIC_ROWS * RELIC_W].reshape(-1, RELIC_ROWS, RELIC_W)
+        hp = g[:, G_HP]
+        max_hp = np.maximum(g[:, G_MAX_HP], 1.0)
+        x = np.stack([g[:, G_FLOOR] / 56.0, g[:, G_ACT] / 4.0, hp / max_hp, max_hp / 100.0, g[:, G_GOLD] / 300.0,
+                      (deck[..., 0] > 0).sum(1) / 40.0, (relics[..., 0] > 0).sum(1) / 20.0], 1).astype(np.float32)
+        with torch.no_grad():
+            logits = self.model(torch.as_tensor(x, device=self.device)).float().cpu().numpy()
+        for k, row in enumerate(rows.tolist()):
+            choices = [(ACT_CHOOSE + j, float(logits[k, j])) for j in range(min(3, len(self.choices)))]
+            choices = [(a, z) for a, z in choices if a < N_ACTIONS and mask[row, a]]
+            if not choices:
+                continue
+            z = np.array([z for _, z in choices], np.float64)
+            z -= z.max()
+            lp = z - np.log(np.exp(z).sum())
+            for (a, _), p in zip(choices, lp):
+                out[row, a] = p
+        return out
+
+
+class SoftBCPrior:
+    """Human BC as a KL-style soft prior on out-of-combat choices: card rewards and campfires. ``log_prior`` is 0 on
+    every other screen and action, so adding ``beta * log_prior`` to the policy logits changes only those choices."""
+
+    def __init__(self, card_path, campfire_path, device):
+        self.card = CardPrior(card_path, device, top=1) if card_path else None
+        self.campfire = CampfirePrior(campfire_path, device) if campfire_path else None
+        self.device = device
+
+    def log_prior(self, o, mask):
+        o = o.detach().cpu().numpy() if torch.is_tensor(o) else np.asarray(o)
+        mask = mask.detach().cpu().numpy() if torch.is_tensor(mask) else np.asarray(mask)
+        out = np.zeros((len(o), N_ACTIONS), np.float32)
+        if self.card is not None:
+            out += self.card.log_prior(o, mask)
+        if self.campfire is not None:
+            out += self.campfire.log_prior(o, mask)
+        return torch.as_tensor(out, device=self.device)
 
 
 class OOC:

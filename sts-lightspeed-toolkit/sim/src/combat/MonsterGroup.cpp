@@ -373,7 +373,7 @@ void MonsterGroup::createMonsters(BattleContext &bc, MonsterEncounter encounter)
             for (int i = 0; i < 3; ++i) {
                 auto &m = bc.monsters.arr[i];
                 m.buff<MS::STRENGTH>(strBuff);
-                m.addBlock(blockBuff);
+                m.addBlock(bc, blockBuff);
 
                 const auto firstMove = MMID::DARKLING_REGROW;
                 m.moveHistory[0] = firstMove; // it doesn't matter what this is as long as it is not invalid

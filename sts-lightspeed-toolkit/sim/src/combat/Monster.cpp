@@ -11,6 +11,18 @@
 
 using namespace sts;
 
+// Training modifier 1 scales every enemy stat by 5/6: attack damage, HP, block gain, healing and spawned monsters.
+// Modifier 0 is the real game and leaves every formula untouched (integer arithmetic here, float for attacks).
+static int scaledStat(int amount, const BattleContext &bc) {
+    return bc.modifier == 1 ? amount * 5 / 6 : amount;
+}
+
+void Monster::scaleHpForModifier(const BattleContext &bc) {
+    if (bc.modifier != 1) return;
+    maxHp = std::max(1, maxHp * 5 / 6);
+    curHp = curHp > 0 ? std::min(std::max(1, curHp * 5 / 6), maxHp) : 0;
+}
+
 void Monster::setRandomHp(Random &hpRng, bool higherHp) {
     auto hpRange = monsterHpRange[static_cast<int>(id)][higherHp ? 1 : 0];
     curHp = hpRng.random(hpRange[0], hpRange[1]);
@@ -40,7 +52,7 @@ void Monster::applyStartOfTurnPowers(BattleContext &bc) {
 void Monster::applyEndOfTurnTriggers(BattleContext &bc) {
     // Monster Powers atEndOfTurnPreEndTurnCards and atEndOfTurn
     if (hasStatus<MS::METALLICIZE>()) {
-        addBlock(getStatus<MS::METALLICIZE>());
+        addBlock(bc, getStatus<MS::METALLICIZE>());
     }
 
     if (hasStatus<MS::MALLEABLE>()) {
@@ -48,7 +60,7 @@ void Monster::applyEndOfTurnTriggers(BattleContext &bc) {
     }
 
     if (hasStatus<MS::PLATED_ARMOR>()) {
-        addBlock(getStatus<MS::PLATED_ARMOR>());
+        addBlock(bc, getStatus<MS::PLATED_ARMOR>());
     }
 
     if (hasStatus<MS::INTANGIBLE>()) {
@@ -56,7 +68,7 @@ void Monster::applyEndOfTurnTriggers(BattleContext &bc) {
     }
 
     if (hasStatus<MS::REGEN>()) {
-        heal(getStatus<MS::REGEN>());
+        heal(bc, getStatus<MS::REGEN>());
     }
 
     if (hasStatus<MS::SHACKLED>()) {
@@ -135,6 +147,7 @@ void Monster::construct(BattleContext &bc, MonsterId monsterId, int monsterIdx) 
         default:
             break;
     }
+    scaleHpForModifier(bc);
 }
 
 const char *Monster::getName() const {
@@ -277,18 +290,18 @@ bool Monster::isAttacking() const {
     }
 }
 
-void Monster::heal(int amount) {
+void Monster::heal(BattleContext &bc, int amount) {
 #ifdef sts_asserts
     if (amount < 0) {
         assert (false);
     }
 #endif
 
-    curHp = std::min(maxHp, curHp + amount);
+    curHp = std::min(maxHp, curHp + scaledStat(amount, bc));
 }
 
-void Monster::addBlock(int amount) {
-    block += amount;
+void Monster::addBlock(BattleContext &bc, int amount) {
+    block += scaledStat(amount, bc);
 }
 
 void Monster::die(BattleContext &bc) {
@@ -646,6 +659,10 @@ int Monster::calculateDamageToPlayer(const BattleContext &bc, int baseDamage) co
         }
     }
 
+    if (bc.modifier == 1) {   // before Intangible: an intangible hit still deals its 1
+        damage *= 5.0f / 6.0f;
+    }
+
     if (p.hasStatus<PS::INTANGIBLE>()) {
         damage = std::min(damage, static_cast<float>(1));
     }
@@ -664,6 +681,9 @@ int Monster::calculateAttackDamageToPlayer(const BattleContext &bc, int baseDama
     }
     if (p.stance == Stance::WRATH) {
         damage *= 2;
+    }
+    if (bc.modifier == 1) {   // before Intangible: an intangible hit still deals its 1
+        damage *= 5.0f / 6.0f;
     }
     if (p.hasStatus<PS::INTANGIBLE>()) {
         damage = std::min(damage, static_cast<float>(1));

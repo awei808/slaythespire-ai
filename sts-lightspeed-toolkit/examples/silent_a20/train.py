@@ -20,7 +20,7 @@ To stop a run and keep its progress, create the file STOP in --out: it stops aft
 Training runs may start with extra cards or a thinner deck (start_share, thin_share: upstream's settings, not the real
 game). Evaluations are the real game, on fixed seeds that training never uses.
 
-Speed: --compact leaves out the empty token slots of each batch (a state fills about 20 of the 75; the output is the
+Speed: --compact leaves out the empty token slots of each batch (a state fills about 20-60 of the 194; the output is the
 same, verify/compact_check.py), and then --micro 2048 fits: about twice the steps per second of the default path.
 """
 import argparse
@@ -39,8 +39,8 @@ from sts_rl import RewardConfig, RunArchive, RunStats, StsVecEnv  # noqa: E402
 
 from agent import EmbedAgent, no_unpick, token_keep  # noqa: E402
 from graphs import GraphedPolicy  # noqa: E402
-from ooc import CardPrior, OOC  # noqa: E402
-from ppo import selftest, update  # noqa: E402
+from ooc import CardPrior, OOC, SoftBCPrior  # noqa: E402
+from ppo import macro_update, selftest, update  # noqa: E402
 from rollout import Rollout, autocast, collect, returns  # noqa: E402
 from tree import Tree  # noqa: E402
 
@@ -49,7 +49,7 @@ REAL = lambda e: "start_cards" not in e and "start_thin" not in e  # noqa: E731 
 
 
 @torch.no_grad()
-def evaluate(agent, env, runs, sample, amp, device, compact=False, ooc=None):
+def evaluate(agent, env, runs, sample, amp, device, compact=False, ooc=None, bc_prior=None, bc_beta=0.0):
     """``runs`` runs of the real game from fixed seeds. sample: play as in training; else take the likeliest action."""
     obs, info = env.reset(seed=EVAL_SEED)
     eps = []
@@ -60,6 +60,10 @@ def evaluate(agent, env, runs, sample, amp, device, compact=False, ooc=None):
             ooc.apply(o, m)
         with autocast(device, amp):
             dist, _ = agent.dist_value(o, m, keep=token_keep(obs) if compact else None)
+        if bc_prior is not None and bc_beta:
+            lp = bc_prior.log_prior(obs, np.asarray(info["mask"]))
+            logits = torch.log_softmax(dist.logits.float() + bc_beta * lp, -1)
+            dist = torch.distributions.Categorical(logits=logits)
         act = dist.sample() if sample else dist.logits.argmax(-1)
         obs, _, _, _, info = env.step(act.cpu().numpy())
         eps += info["episodes"]
@@ -130,6 +134,10 @@ def main():
                     "state with a choice, no sooner than this many steps after its last fork (0 = off)")
     ap.add_argument("--sib-prior", type=float, default=1.0, help="weight of the critic's value among the sibling returns")
     ap.add_argument("--no-start-share", action="store_true", help="every training run starts with the real starter deck")
+    ap.add_argument("--modifier", action="store_true", default=None,
+                    help="training-only enemy easing: each run gets modifier 1 (all enemy attack/HP/block/heal/summon "
+                         "stats x5/6) with probability 40%% early, annealed to 20%% at 100M. Evaluation is always vanilla. "
+                         "Default: config's 'modifier' (false)")
     ap.add_argument("--micro", type=int, default=1024, help="samples per forward and backward in the update")
     ap.add_argument("--compact", action="store_true", help="leave out the empty token slots of each batch (the same "
                     "output for less work: a state fills about 20 of the 75), alike states in one micro-batch")
@@ -164,6 +172,19 @@ def main():
     ap.add_argument("--ooc-bc", default=str(HERE.parents[1] / "runs" / "human_bc" / "card.pt"),
                     help="human BC card checkpoint used by --ooc")
     ap.add_argument("--ooc-no-cards", action="store_true", help="--ooc: campfire rule only, no BC card prior")
+    ap.add_argument("--bc-prior", type=float, default=0.0,
+                    help="soft human-BC prior weight on out-of-combat choices (card rewards, campfires): beta * log "
+                         "p_human is added to the policy logits. 0 = off; a small value (0.05-0.2) is a prior, not a mask")
+    ap.add_argument("--bc-card", default=str(HERE.parents[1] / "runs" / "human_bc" / "card.pt"),
+                    help="human BC card checkpoint for --bc-prior")
+    ap.add_argument("--bc-campfire", default=str(HERE.parents[1] / "runs" / "human_bc" / "campfire.pt"),
+                    help="human BC campfire checkpoint for --bc-prior")
+    ap.add_argument("--w-every", type=int, default=0,
+                    help="iterations between auxiliary macro-W updates (0 = off). W predicts the final floor from "
+                         "out-of-combat states of runs that ended in the rollout")
+    ap.add_argument("--w-lr", type=float, default=1e-3, help="learning rate of the macro-W readout")
+    ap.add_argument("--w-epochs", type=int, default=1, help="passes over the labelled OOC samples per W update")
+    ap.add_argument("--w-batch", type=int, default=512, help="samples per macro-W forward/backward")
     for key, kind in (("n-envs", int), ("rollout", int), ("epochs", int), ("minibatch", int), ("lr", float), ("gamma", float),
                       ("lam", float), ("clip", float), ("ent", float), ("vf", float)):
         ap.add_argument("--" + key, type=kind, default=None, help="overrides config.json")
@@ -185,6 +206,14 @@ def main():
         print(f"out-of-combat rules: campfire SMITH at HP >= {a.ooc_hp:.0%}, "
               f"card BC {'off' if prior is None else 'top' + str(a.ooc_top)}"
               + ("" if prior is None else f" ({a.ooc_bc})"), flush=True)
+    bc_prior = None
+    if a.bc_prior > 0:
+        card = a.bc_card if Path(a.bc_card).exists() else None
+        fire = a.bc_campfire if Path(a.bc_campfire).exists() else None
+        if card is None and fire is None:
+            ap.error("--bc-prior needs at least one of --bc-card / --bc-campfire")
+        bc_prior = SoftBCPrior(card, fire, device)
+        print(f"human OOC soft prior: beta {a.bc_prior:g}, card {card}, campfire {fire}", flush=True)
     if device.type == "cuda" and 0 < a.mem_cap < 1:
         try:
             torch.cuda.set_per_process_memory_fraction(a.mem_cap, torch.cuda.current_device())
@@ -202,6 +231,16 @@ def main():
         a.steps = min(a.steps, 256 * 8 * 12)
     if a.no_start_share:
         tr.update(start_share=0.0, start_max=0, thin_share=0.0)
+    modifier_on = bool(tr.get("modifier", False)) if a.modifier is None else a.modifier
+    def modifier_share(at_step: int) -> float:
+        """40% of runs eased up to 30M, linear to 20% at 100M, then constant. Evaluations pass 0."""
+        if not modifier_on:
+            return 0.0
+        if at_step <= 30_000_000:
+            return 0.40
+        if at_step >= 100_000_000:
+            return 0.20
+        return 0.40 + (0.20 - 0.40) * (at_step - 30_000_000) / 70_000_000
     every = [x or a.tree_every for x in (a.every_ooc, a.every_normal, a.every_elite, a.every_boss)]   # ooc, normal, elite, boss
     n, T = tr["n_envs"], tr["rollout"]
     out = Path(a.out)
@@ -213,6 +252,7 @@ def main():
 
     agent = EmbedAgent(**cfg["model"]).to(device)
     opt = torch.optim.Adam(agent.parameters(), lr=tr["lr"], eps=1e-5)
+    opt_w = torch.optim.Adam(agent.w.parameters(), lr=a.w_lr, eps=1e-5) if a.w_every > 0 else None
     graphs = GraphedPolicy(agent, amp) if (a.compact and not a.no_graphs and device.type == "cuda") else None
     step, resets = 0, 0
     asc = None if a.ascension is None else int(a.ascension)
@@ -247,8 +287,8 @@ def main():
                          meta={"model": f"silent_a{asc}", "ascension": asc, "seed": a.seed, "tree_k": a.tree_k,
                                "tree_every": every, "start_gap": a.start_gap, "step": step})
     env = StsVecEnv(n=n, archive=archive, copy=False, start_share=tr["start_share"], start_max=tr["start_max"],
-                    thin_share=tr["thin_share"], **kw)
-    eval_envs = [(ea, StsVecEnv(n=100, **{**kw, "ascension": ea})) for ea in eval_ascs]
+                    thin_share=tr["thin_share"], modifier_share=modifier_share(step), **kw)
+    eval_envs = [(ea, StsVecEnv(n=100, **{**kw, "ascension": ea})) for ea in eval_ascs]   # always vanilla
     tree, ro, stats = Tree(n, a.tree_k, every, a.seed, a.start_gap), Rollout(T, n, device), RunStats()
     env.reset(seed=a.seed + 1000 * resets)     # each start its own runs; the evaluation seeds are never trained on
     print(f"{n} envs x {T} steps, A{asc}, eval {','.join('A' + str(x) for x in eval_ascs)}, tree k={a.tree_k} "
@@ -261,9 +301,12 @@ def main():
     try:
         while step < a.steps:
             agent.eval()
+            if modifier_on:
+                env.set_modifier_share(modifier_share(step))
             t0 = time.perf_counter()
             v_last, forks, eps, shared, by = collect(env, tree, agent, ro, amp, device, check=a.smoke,
-                                                     compact=a.compact, ooc=ooc_rules)
+                                                     compact=a.compact, ooc=ooc_rules,
+                                                     bc_prior=bc_prior, bc_beta=a.bc_prior)
             adv, vt, cmp = returns(ro, v_last, a.tree_k, tr["gamma"], tr["lam"], a.sib_prior)
             if device.type == "cuda":
                 torch.cuda.synchronize()
@@ -272,7 +315,7 @@ def main():
             while True:      # a micro-batch that does not fit is halved (the few optimizer steps taken are repeated)
                 try:
                     m = update(agent, opt, ro, adv, vt, tr, micro, amp, device, compact=a.compact, budget=a.token_budget,
-                               graphs=graphs)
+                               graphs=graphs, bc_prior=bc_prior, bc_beta=a.bc_prior, prior=ro.prior)
                     break
                 except torch.cuda.OutOfMemoryError:
                     opt.zero_grad(set_to_none=True)
@@ -283,6 +326,10 @@ def main():
             for t in range(T):                       # the normaliser moves between rollouts, never inside one
                 agent.norm.update(torch.as_tensor(ro.obs[t], device=device))
             step, it = step + T * n, it + 1
+            w_mae = None
+            if opt_w is not None and it % a.w_every == 0:
+                w_mae = macro_update(agent, opt_w, ro, device, compact=a.compact,
+                                     epochs=a.w_epochs, batch=a.w_batch)
             real = [e for e in eps if REAL(e)]
             for e in real:
                 stats.add(e)
@@ -291,7 +338,12 @@ def main():
                    "cohort": (ro.coh >= 0).float().mean().item(), "micro": micro,
                    "tokens": m[5], "micro_min": int(m[6]),       # what the micro-batches held (a late run's grow heavy)
                    "graphs": graphs.captures if graphs else 0,
+                   "modifier_share": modifier_share(step),
                    "pg": m[0], "vl": m[1], "ent": m[2], "kl": m[3], "clipfrac": m[4]}
+            if opt_w is not None:
+                row["w_n"] = int(ro.w_mask.sum())
+                if w_mae is not None:
+                    row["w_mae"] = w_mae
             if cmp[0]:
                 row.update(mse_v=(cmp[1] / cmp[0]).item(), mse_b=(cmp[2] / cmp[0]).item())   # fork states: critic, siblings
             if a.tree_k > 1:                    # forks per fight, by kind (the plan's own measure of the density)
@@ -316,7 +368,8 @@ def main():
                 for ea, eval_env in eval_envs:
                     for mode, sample in (("sampled", True), ("greedy", False)):
                         e = ep_scalars(evaluate(agent, eval_env, eval_runs, sample, amp, device,
-                                                compact=a.compact, ooc=ooc_rules))
+                                                compact=a.compact, ooc=ooc_rules,
+                                                bc_prior=bc_prior, bc_beta=a.bc_prior))
                         log({"step": step, "eval": mode, "asc": ea, **e})
                         print(f"{step / 1e6:8.1f}M  A{ea} eval {mode:8s} floor {e['floor']:5.2f} +-{e['floor_sd']:4.1f} "
                               f"(max {e['floor_max']:2d})  win {e['win']:5.1%}  heart {e['heart']:5.1%}  act {e['act']:.2f}"
@@ -345,7 +398,8 @@ def main():
     print(f"trained {step:,} steps; evaluation (greedy) of the final policy:", flush=True)
     for ea, eval_env in eval_envs:
         print(f"A{ea}: " + RunStats(evaluate(agent, eval_env, eval_runs, False, amp, device,
-                                             compact=a.compact, ooc=ooc_rules)).summary(), flush=True)
+                                             compact=a.compact, ooc=ooc_rules,
+                                             bc_prior=bc_prior, bc_beta=a.bc_prior)).summary(), flush=True)
 
 
 if __name__ == "__main__":

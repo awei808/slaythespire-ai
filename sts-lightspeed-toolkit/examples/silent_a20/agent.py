@@ -8,11 +8,12 @@ A card is what its text says (N.CARD_FACTS: damage, block, draw, Weak, ... per u
 vector for whatever the facts miss, so training goes to using cards and not to finding out what they do. Relics and
 potions are built the same way (N.RELIC_FACTS: tier, when it fires, what it does; N.POTION_FACTS).
 
-Piles and relics are sums over a row encoder: their order carries little, and the sum keeps the count. That encoder runs
-once per forward over the table (every card, upgraded or not) instead of over each of the 288 pile rows, then rows look
-up the result. Hand, monsters and choices stay in place because actions index them; choices and map are projected down
-before the trunk, which keeps its input small. The observation itself does not change. Relic counters
-are a second sum over the relic rows, each weighted by the number shown on the relic.
+Deck, discard, exhaust and relics are sums over a row encoder: their order carries little, and the sum keeps the count.
+The draw pile is an unordered set too, but it is the policy's future hand, so it keeps one token per card (no position)
+instead of a pool. That encoder runs once per forward over the table (every card, upgraded or not) instead of over each
+of the 288 pile rows, then rows look up the result. Hand, monsters and choices stay in place because actions index them;
+choices and map are projected down before the trunk, which keeps its input small. The observation itself does not
+change. Relic counters are a second sum over the relic rows, each weighted by the number shown on the relic.
 
 With hand_set the hand is a set: where a card sits matters only to the action that plays it. The trunk sees a sum over
 the hand rows, and PlayHead scores each playable card and target with one network, so what is learned about a card holds
@@ -137,11 +138,13 @@ def token_keep(o):
     # Every slot of the block is counted: a screen can fill more than 16 choices (card selects of a whole deck), and
     # the old cap of 16 silently dropped the tail in the static path while the eager path read it.
     return (need(ids("relics", L["relics"][1])), need(ids("hand", 10)), need(ids("monsters", 5)),
-            need(ids("choices", L["choices"][1])), need(o[:, G_POTIONS:G_POTIONS + N_POTION_SLOTS]))
+            need(ids("choices", L["choices"][1])), need(o[:, G_POTIONS:G_POTIONS + N_POTION_SLOTS]),
+            need(ids("draw", L["draw"][1])))
 
 
 KEEP_LADDER = ((0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40), (0, 5, 10), (0, 5),
-               (0, 4, 8, 12, 16, 20, 24, 32, 48, 64), (0, 3, 5))
+               (0, 4, 8, 12, 16, 20, 24, 32, 48, 64), (0, 3, 5),
+               (0, 8, 16, 24, 32, 40, 48, 56, 64))
 
 
 def quantize(keep):
@@ -518,13 +521,14 @@ class PotionHead(nn.Module):
 class TokenTransformer(nn.Module):
     """4-layer pre-norm Transformer over entity tokens.
 
-    Tokens: CLS, global, 4 piles, 40 relics, 10 hand cards, 5 monsters, 64 choices, 5 potions and one
-    flat-observation token. Each group gets a learned type embedding; empty slots are masked out.
+    Tokens: CLS, global, 3 pooled piles (deck/discard/exhaust), one token per draw-pile card, 40 relics, 10 hand cards,
+    5 monsters, 64 choices, 5 potions and one flat-observation token. Each group gets a learned type embedding; empty
+    slots are masked out. The draw-pile tokens carry no position: the pile is a set, so a permutation is the same state.
     The CLS output is the trunk vector used by the policy and value heads.
     """
 
-    GROUPS = ("cls", "global", "pile", "relic", "hand", "monster", "choice", "potion", "flat")
-    MAX_RELICS, MAX_CHOICES = 40, 64
+    GROUPS = ("cls", "global", "pile", "draw", "relic", "hand", "monster", "choice", "potion", "flat")
+    MAX_RELICS, MAX_CHOICES, MAX_DRAW = 40, 64, 64
 
     def __init__(self, enc, d_model=256, n_layers=4, n_heads=4, ff_mult=4, dropout=0.0):
         super().__init__()
@@ -535,7 +539,8 @@ class TokenTransformer(nn.Module):
         relic_size = enc.relic_facts.shape[1] + enc.relic.weight.shape[1]
         potion_size = enc.potion_facts.shape[1] + enc.potion.weight.shape[1]
         self.global_proj = nn.Linear(len(enc.global_num) + 4 + 4 + 8 + 8 + 8, d_model)
-        self.pile_proj = nn.Linear(64, d_model)
+        self.pile_proj = nn.Linear(64, d_model)     # deck / discard / exhaust: one pooled token each
+        self.draw_proj = nn.Linear(64, d_model)     # draw pile: one token per card, no position (it is a set)
         self.relic_proj = nn.Linear(relic_size, d_model)
         self.hand_proj = nn.Linear(HAND_SET_ROW, d_model)
         self.monster_proj = nn.Linear(64, d_model)
@@ -557,7 +562,7 @@ class TokenTransformer(nn.Module):
         enc = enc or self.enc
         ids = lambda x: x.long()  # noqa: E731
         b = raw.shape[0]
-        keep = keep or (self.MAX_RELICS, 10, 5, self.MAX_CHOICES, N_POTION_SLOTS)
+        keep = keep or (self.MAX_RELICS, 10, 5, self.MAX_CHOICES, N_POTION_SLOTS, self.MAX_DRAW)
         tokens, pads, types = [], [], []
 
         def add(t, group, valid):
@@ -579,10 +584,15 @@ class TokenTransformer(nn.Module):
         table = enc.pile_row(torch.cat([enc.facts, torch.cat([w, w]),
                                         torch.arange(2 * n, device=w.device).ge(n).float().unsqueeze(-1)], -1))
         piles = []
-        for name in PILES:
+        for name in ("deck", "discard", "exhaust"):
             r = block(raw, name)
             piles.append(pool(table, ids(r[..., 0]) + n * ids(r[..., 1]).clamp(max=1), r[..., 0] > 0))
-        add(self.pile_proj(torch.stack(piles, 1)), "pile", torch.ones(b, len(PILES), dtype=torch.bool, device=raw.device))
+        add(self.pile_proj(torch.stack(piles, 1)), "pile", torch.ones(b, len(piles), dtype=torch.bool, device=raw.device))
+
+        # The draw pile is an unordered set: one token per card, with no slot that could stand for an order.
+        r = block(raw, "draw")[:, :keep[5]]
+        draw_idx = ids(r[..., 0]) + n * ids(r[..., 1]).clamp(max=1)
+        add(self.draw_proj(table[draw_idx]), "draw", r[..., 0] > 0)
 
         r = block(raw, "relics")[:, :keep[0]]
         add(self.relic_proj(enc.relics(ids(r[..., 0]))), "relic", r[..., 0] > 0)
@@ -640,10 +650,15 @@ class TokenTransformer(nn.Module):
         table = enc.pile_row(torch.cat([enc.facts, torch.cat([w, w]),
                                         torch.arange(2 * n, device=w.device).ge(n).float().unsqueeze(-1)], -1))
         piles = []
-        for name in PILES:
+        for name in ("deck", "discard", "exhaust"):
             r = block(raw, name)
             piles.append(pool(table, ids(r[..., 0]) + n * ids(r[..., 1]).clamp(max=1), r[..., 0] > 0))
-        add(self.pile_proj(torch.stack(piles, 1)), "pile", torch.ones(b, len(PILES), dtype=torch.bool, device=raw.device))
+        add(self.pile_proj(torch.stack(piles, 1)), "pile", torch.ones(b, len(piles), dtype=torch.bool, device=raw.device))
+
+        # The draw pile is an unordered set: one token per card, with no slot that could stand for an order.
+        r = block(raw, "draw")[:, :keep[5]]
+        draw_idx = ids(r[..., 0]) + n * ids(r[..., 1]).clamp(max=1)
+        add(self.draw_proj(table[draw_idx]), "draw", r[..., 0] > 0)
 
         r = block(raw, "relics")[:, :keep[0]]
         add(self.relic_proj(enc.relics(ids(r[..., 0]))), "relic", r[..., 0] > 0)
@@ -708,9 +723,14 @@ class EmbedAgent(nn.Module):
             self.pi_body, self.v_body = trunk(), trunk()
         self.pi = nn.Linear(body_size, N_ACTIONS)
         self.v = nn.Linear(body_size, 1)
+        # Long-term macro value: predicts the run's final floor / 56 from an out-of-combat state. Trained by a small
+        # supervised auxiliary loss on states of runs that ended (train.py --w-every); it is a readout of the same trunk.
+        self.w = nn.Linear(body_size, 1)
         nn.init.orthogonal_(self.pi.weight, 0.01)
         nn.init.zeros_(self.pi.bias)
         nn.init.orthogonal_(self.v.weight, 1.0)
+        nn.init.orthogonal_(self.w.weight, 0.01)
+        nn.init.zeros_(self.w.bias)
 
     def _body(self, net, enc, e, obs, z, keep=None):
         return net(e, obs, z, enc, keep) if self.transformer else net(e)
@@ -736,6 +756,20 @@ class EmbedAgent(nn.Module):
         z = self._z(obs)
         e = self.v_enc(obs, z)
         return self.v(self._body(self.v_body, self.v_enc, e, obs, z, keep)).squeeze(-1)
+
+    def macro(self, obs, keep=None, detach_body=False):
+        """Predicted final floor / 56 from an out-of-combat state (sigmoid, so it is bounded to the floor range).
+        detach_body: train only the readout, leaving the policy trunk to PPO (the auxiliary optimizer's default)."""
+        if detach_body:
+            with torch.no_grad():
+                z = self._z(obs)
+                e = self.pi_enc(obs, z)
+                body = self._body(self.pi_body, self.pi_enc, e, obs, z, keep)
+        else:
+            z = self._z(obs)
+            e = self.pi_enc(obs, z)
+            body = self._body(self.pi_body, self.pi_enc, e, obs, z, keep)
+        return torch.sigmoid(self.w(body)).squeeze(-1)
 
     def dist(self, obs, mask, keep=None):
         z = self._z(obs)

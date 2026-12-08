@@ -29,6 +29,8 @@ class StsVecEnv:
       random uncommons of the class in the deck, plus random class cards up to start_max in all (``start_cards`` in the run; the archive does not keep such runs).
     - thin_share: training option, not the real game. A further share of runs starts with two Strikes and two Defends
       removed (``start_thin`` in the run; the archive does not keep them either).
+    - modifier_share: training option, not the real game. That share of runs gets ``modifier=1``: every enemy attack,
+      max/current HP, block gain, healing and summon is scaled by 5/6. Sampled from the run seed; evaluation uses 0.
     - characters: "ironclad" (default), one name for every slot, or a list of n names (any mix). A slot
       keeps its character across its resets; ``self.characters`` / the observation's class block say which.
     """
@@ -36,7 +38,7 @@ class StsVecEnv:
     def __init__(self, n: int = 64, ascension: int = 0, threads: Optional[int] = None, max_steps: int = 0,
                  reward: Optional[RewardConfig] = None, final_act: bool = True, record: bool = True,
                  stats=None, archive=None, copy: bool = True, characters="ironclad", start_share: float = 0.0,
-                 start_max: int = 0, thin_share: float = 0.0):
+                 start_max: int = 0, thin_share: float = 0.0, modifier_share: float = 0.0):
         if not 0 <= ascension <= 20:
             raise ValueError("ascension 0 to 20")
         if not record and (stats is not None or archive is not None):
@@ -52,7 +54,8 @@ class StsVecEnv:
         chars = [characters] * n if isinstance(characters, (str, int, np.integer)) else list(characters)
         if len(chars) != n:
             raise ValueError("characters: one name, or one per env")
-        self.native = native.VecEnv(n, ascension, self.threads, max_steps, final_act, record, list(chars), start_share, start_max, thin_share)
+        self.native = native.VecEnv(n, ascension, self.threads, max_steps, final_act, record, list(chars), start_share, start_max,
+                                    thin_share, modifier_share)
         self.characters = [native.CHARACTERS[c] for c in self.native.character]
         self._ret = np.zeros(n, np.float64)
         self._len = np.zeros(n, np.int64)
@@ -60,6 +63,11 @@ class StsVecEnv:
         self.total_episodes = 0
 
     # ---------------------------------------------------------------- core API
+    def set_modifier_share(self, share: float):
+        """Share of *new* runs whose enemies are scaled by 5/6 (training only; evaluation keeps this at 0).
+        Runs already in progress keep the modifier they were sampled with."""
+        self.native.set_modifier_share(float(share))
+
     def reset(self, seed: int = 0):
         self.native.reset([run_seed(seed, i) for i in range(self.n)])
         if self.shaping is not None:

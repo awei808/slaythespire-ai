@@ -27,7 +27,8 @@ def resimulate(run: dict, log=None, show=False) -> dict:
     """Step a fresh Env through the run's actions. Returns its episode dict; raises if an action is not valid."""
     e = native.Env()
     e.reset(int(run["seed"]), int(run.get("ascension", 0)), bool(run.get("final_act", True)),
-            run.get("character", "IRONCLAD"), run.get("start_cards", []), bool(run.get("start_thin", False)))
+            run.get("character", "IRONCLAD"), run.get("start_cards", []), bool(run.get("start_thin", False)),
+            int(run.get("modifier", 0)))
     for k, a in enumerate(run["actions"]):
         if log is not None:
             obs = e.observe()

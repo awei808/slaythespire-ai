@@ -65,6 +65,7 @@ CombatScenario combatScenario(const py::dict &d) {
     CombatScenario s;
     s.seed = d["seed"].cast<std::uint64_t>();
     s.ascension = d.contains("ascension") ? d["ascension"].cast<int>() : 20;
+    s.modifier = d.contains("modifier") ? d["modifier"].cast<int>() : 0;
     s.floor = d.contains("floor") ? d["floor"].cast<int>() : 1;
     s.act = d.contains("act") ? d["act"].cast<int>() : 1;
     s.hp = d.contains("hp") ? d["hp"].cast<int>() : 70;
@@ -126,6 +127,7 @@ py::dict episodeDict(const Env &e) {
     o["seed"] = ep.seed;
     o["character"] = characterClassEnumNames[static_cast<int>(ep.character)];
     o["ascension"] = ep.ascension;
+    o["modifier"] = ep.modifier;
     o["final_act"] = ep.finalAct;
     if (!ep.startCards.empty()) {
         py::list start;
@@ -212,6 +214,7 @@ struct VecEnv {
     double startShare;   // Env::randomStartCards: share of runs with extra cards, and at most how many
     int startMax;
     double thinShare;    // Env::randomStartThin: a further share of runs that start thin
+    double modifierShare;  // Env::randomModifier: share of runs whose enemies are scaled by 5/6 (training only)
     std::vector<CharacterClass> chars;   // per slot, kept across that slot's resets
     std::vector<Env> envs;
     std::vector<std::uint64_t> nextSeed;
@@ -228,9 +231,9 @@ struct VecEnv {
 
     // characters: None (all Ironclad), one character for every slot, or a list of n (any mix).
     VecEnv(int n, int asc, int threads, std::int64_t maxSteps, bool finalAct, bool record, const py::object &characters,
-           double startShare, int startMax, double thinShare)
+           double startShare, int startMax, double thinShare, double modifierShare)
         : n(n), asc(asc), threads(threads), maxSteps(maxSteps), finalAct(finalAct), record(record),
-          startShare(startShare), startMax(startMax), thinShare(thinShare),
+          startShare(startShare), startMax(startMax), thinShare(thinShare), modifierShare(modifierShare),
           chars(n, CharacterClass::IRONCLAD), envs(n), nextSeed(n), finished(n), obs({n, OBS_SIZE}),
           finalObs({n, OBS_SIZE}), mask({n, N_ACTIONS}), terminated(shape1(n)), truncated(shape1(n)), won(shape1(n)),
           floor(shape1(n)), seed(shape1(n)), character(shape1(n)), scenario(shape1(n)), scenarioId(n, -1) {
@@ -278,6 +281,11 @@ struct VecEnv {
         }
     }
 
+    // The trainer anneals this over the run; runs already started keep the modifier they were sampled with.
+    void setModifierShare(double share) {
+        modifierShare = std::max(0.0, std::min(1.0, share));
+    }
+
     void reset(const std::vector<std::uint64_t> &seeds) {
         if (static_cast<int>(seeds.size()) != n) throw std::invalid_argument("need one seed per env");
         combatMode = false;
@@ -285,7 +293,8 @@ struct VecEnv {
         std::fill(scenarioId.begin(), scenarioId.end(), -1);
         for (int i = 0; i < n; ++i) {
             envs[i].reset(seeds[i], asc, finalAct, chars[i], Env::randomStartCards(seeds[i], chars[i], startShare, startMax),
-                          Env::randomStartThin(seeds[i], startShare, thinShare));
+                          Env::randomStartThin(seeds[i], startShare, thinShare),
+                          Env::randomModifier(seeds[i], modifierShare));
             envs[i].episode.seed = seeds[i];
             nextSeed[i] = seeds[i] + n;
             finished[i].clear();
@@ -318,7 +327,8 @@ struct VecEnv {
                         startScenarioAt(i, (scenarioId[i] + 1) % static_cast<int>(scenarios.size()));
                     } else {
                         e.reset(nextSeed[i], asc, finalAct, chars[i], Env::randomStartCards(nextSeed[i], chars[i], startShare, startMax),
-                                Env::randomStartThin(nextSeed[i], startShare, thinShare));
+                                Env::randomStartThin(nextSeed[i], startShare, thinShare),
+                                Env::randomModifier(nextSeed[i], modifierShare));
                         nextSeed[i] += n;
                     }
                 }
@@ -501,12 +511,12 @@ PYBIND11_MODULE(sts_env, m) {
     py::class_<Env>(m, "Env")
         .def(py::init<>())
         .def("reset", [](Env &e, std::uint64_t seed, int asc, bool finalAct, const py::object &character,
-                         const std::vector<int> &startCards, bool startThin) {
+                         const std::vector<int> &startCards, bool startThin, int modifier) {
                  std::vector<CardId> start;
                  for (const int id : startCards) start.push_back(static_cast<CardId>(id));
-                 e.reset(seed, asc, finalAct, toCharacter(character), start, startThin);
+                 e.reset(seed, asc, finalAct, toCharacter(character), start, startThin, modifier);
              }, py::arg("seed"), py::arg("ascension"), py::arg("final_act") = true, py::arg("character") = 0,
-             py::arg("start_cards") = std::vector<int>{}, py::arg("start_thin") = false)
+             py::arg("start_cards") = std::vector<int>{}, py::arg("start_thin") = false, py::arg("modifier") = 0)
         .def("step", &Env::step)
         .def("is_valid", &Env::isValid)
         .def("observe", [](const Env &e) { py::array_t<float> o(std::vector<py::ssize_t>{OBS_SIZE}); e.observe(o.mutable_data()); return o; })
@@ -526,9 +536,11 @@ PYBIND11_MODULE(sts_env, m) {
         .def_property_readonly("steps", [](const Env &e) { return e.steps; });
 
     py::class_<VecEnv>(m, "VecEnv")
-        .def(py::init<int, int, int, std::int64_t, bool, bool, const py::object &, double, int, double>(), py::arg("n"), py::arg("ascension"),
+        .def(py::init<int, int, int, std::int64_t, bool, bool, const py::object &, double, int, double, double>(), py::arg("n"), py::arg("ascension"),
              py::arg("threads") = 1, py::arg("max_steps") = 0, py::arg("final_act") = true, py::arg("record") = true,
-             py::arg("characters") = py::none(), py::arg("start_share") = 0.0, py::arg("start_max") = 0, py::arg("thin_share") = 0.0)
+             py::arg("characters") = py::none(), py::arg("start_share") = 0.0, py::arg("start_max") = 0, py::arg("thin_share") = 0.0,
+             py::arg("modifier_share") = 0.0)
+        .def("set_modifier_share", &VecEnv::setModifierShare, "anneal the share of new runs with enemies scaled by 5/6")
         .def("reset", &VecEnv::reset)
         .def("set_combat_scenarios", &VecEnv::setCombatScenarios,
              "replace the batch with a list of combat scenarios; slots cycle through them")

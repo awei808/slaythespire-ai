@@ -244,7 +244,7 @@ void Monster::preBattleAction(BattleContext &bc) {
 
         case MonsterId::SHELLED_PARASITE: {
             buff<MS::PLATED_ARMOR>(14);
-            addBlock(14);
+            addBlock(bc, 14);
             break;
         }
 
@@ -257,7 +257,7 @@ void Monster::preBattleAction(BattleContext &bc) {
             // game adds barricade
             buff<MS::ARTIFACT>(3);
             buff<MS::BARRICADE>();
-            addBlock(40);
+            addBlock(bc, 40);
             break;
         }
 
@@ -289,7 +289,7 @@ void Monster::preBattleAction(BattleContext &bc) {
         case MonsterId::LAGAVULIN:
             if (hasStatus<MS::ASLEEP>()) {
                 buff<MS::METALLICIZE>(8);
-                addBlock(8);
+                addBlock(bc, 8);
             }
             break;
 
@@ -473,7 +473,7 @@ void Monster::takeTurn(BattleContext &bc) {     // todo, maybe for monsters that
 
         case MMID::BRONZE_AUTOMATON_BOOST: {// 5
             buff<MS::STRENGTH>(asc4 ? 4 : 3);
-            addBlock(asc9 ? 12 : 9);
+            addBlock(bc, asc9 ? 12 : 9);
             bronzeAutomatonNextMove(bc, MMID::BRONZE_AUTOMATON_BOOST);
             bc.noOpRollMove();
             break;
@@ -514,7 +514,7 @@ void Monster::takeTurn(BattleContext &bc) {     // todo, maybe for monsters that
             break;
 
         case MMID::BRONZE_ORB_SUPPORT_BEAM:
-            bc.monsters.arr[1].addBlock(12);
+            bc.monsters.arr[1].addBlock(bc, 12);
             rollMove(bc);
             break;
 
@@ -561,7 +561,7 @@ void Monster::takeTurn(BattleContext &bc) {     // todo, maybe for monsters that
                 }
             }
             const int target = n > 0 ? candidates[bc.aiRng.random(n - 1)] : idx;
-            bc.monsters.arr[target].addBlock(asc17 ? 20 : 15);
+            bc.monsters.arr[target].addBlock(bc, asc17 ? 20 : 15);
             rollMove(bc);
             break;
         }
@@ -599,9 +599,9 @@ void Monster::takeTurn(BattleContext &bc) {     // todo, maybe for monsters that
             const auto healAmt = asc17 ? 20 : 16;
             if (bc.monsters.monstersAlive > 1) {
                 auto &knight = bc.monsters.arr[0];
-                knight.heal(healAmt);
+                knight.heal(bc, healAmt);
             }
-            heal(healAmt);
+            heal(bc, healAmt);
             rollMove(bc);
             break;
         }
@@ -714,7 +714,7 @@ void Monster::takeTurn(BattleContext &bc) {     // todo, maybe for monsters that
                 auto &minion = bc.monsters.arr[i];
                 if (!minion.isDying()) {
                     minion.buff<MS::STRENGTH>(strGain);
-                    minion.addBlock(asc18 ? 10 : 6);
+                    minion.addBlock(bc, asc18 ? 10 : 6);
                 }
             }
             buff<MS::STRENGTH>(strGain);
@@ -824,7 +824,7 @@ void Monster::takeTurn(BattleContext &bc) {     // todo, maybe for monsters that
             break;
 
         case MMID::HEXAGHOST_INFLAME: // 3
-            addBlock(12);
+            addBlock(bc, 12);
             buff<MS::STRENGTH>(asc19 ? 3 : 2);
             ++uniquePower0;
             setMove(MMID::HEXAGHOST_TACKLE);
@@ -956,7 +956,7 @@ void Monster::takeTurn(BattleContext &bc) {     // todo, maybe for monsters that
         }
 
         case MMID::LOOTER_SMOKE_BOMB: { // 2
-            addBlock(6);
+            addBlock(bc, 6);
             setMove(MMID::LOOTER_ESCAPE);
             break;
         }
@@ -1004,7 +1004,7 @@ void Monster::takeTurn(BattleContext &bc) {     // todo, maybe for monsters that
         }
 
         case MMID::MUGGER_SMOKE_BOMB: { // 2
-            addBlock(asc17 ? 17 : 11);
+            addBlock(bc, asc17 ? 17 : 11);
             setMove(MMID::MUGGER_ESCAPE);
             break;
         }
@@ -1165,7 +1165,7 @@ void Monster::takeTurn(BattleContext &bc) {     // todo, maybe for monsters that
         // ************ SPHERIC_GUARDIAN ************
 
         case MMID::SPHERIC_GUARDIAN_ACTIVATE: // 2
-            addBlock(asc17 ? 35 : 25);
+            addBlock(bc, asc17 ? 35 : 25);
             setMove(MMID::SPHERIC_GUARDIAN_ATTACK_DEBUFF);
             bc.noOpRollMove();
             break;
@@ -1266,7 +1266,7 @@ void Monster::takeTurn(BattleContext &bc) {     // todo, maybe for monsters that
             const auto blockAmt = blockAmts[buffIdx];
             const auto metallicizeAmt = metallicizeAmts[buffIdx];
 
-            addBlock(blockAmt);
+            addBlock(bc, blockAmt);
             buff<MS::METALLICIZE>(metallicizeAmt);
 
             rollMove(bc);
@@ -1318,7 +1318,7 @@ void Monster::takeTurn(BattleContext &bc) {     // todo, maybe for monsters that
                 }
             }
             buff<MS::STRENGTH>(strAmounts[bossDiffIdx]);
-            addBlock((bc.ascension >= 9 ? 18 : 15) + (bc.ascension >= 19 ? 5 : 0));
+            addBlock(bc, (bc.ascension >= 9 ? 18 : 15) + (bc.ascension >= 19 ? 5 : 0));
 
             bc.addToBot(Actions::RollMove(idx));
             break;
@@ -1346,7 +1346,7 @@ void Monster::takeTurn(BattleContext &bc) {     // todo, maybe for monsters that
         // ************ THE GUARDIAN ************
 
         case MMID::THE_GUARDIAN_CHARGING_UP:
-            addBlock(9);
+            addBlock(bc, 9);
             setMove(MMID::THE_GUARDIAN_FIERCE_BASH);
             break;
 
@@ -1477,7 +1477,7 @@ void Monster::takeTurn(BattleContext &bc) {     // todo, maybe for monsters that
             break;
 
         case MMID::DARKLING_HARDEN:
-            addBlock(12);
+            addBlock(bc, 12);
             if (asc17) {
                 buff<MS::STRENGTH>(2);
             }
@@ -1653,7 +1653,7 @@ void Monster::takeTurn(BattleContext &bc) {     // todo, maybe for monsters that
             miscInfo = true; // set have used haste true
             curHp = maxHp / 2;
             if (asc19) {
-                addBlock(32);
+                addBlock(bc, 32);
             }
             removeDebuffs();  // also removes shackled here
             rollMove(bc);
@@ -1674,7 +1674,7 @@ void Monster::takeTurn(BattleContext &bc) {     // todo, maybe for monsters that
             break;
 
         case MMID::TIME_EATER_RIPPLE: // 3
-            addBlock(20);
+            addBlock(bc, 20);
             bc.player.debuff<PS::VULNERABLE>(1, true);
             bc.player.debuff<PS::WEAK>(1, true);
             if (asc19) {
@@ -1703,8 +1703,8 @@ void Monster::takeTurn(BattleContext &bc) {     // todo, maybe for monsters that
         case MMID::DECA_SQUARE_OF_PROTECTION: {
             auto &deca = *this;
             auto &donu = bc.monsters.arr[1];
-            deca.addBlock(16);
-            donu.addBlock(16);
+            deca.addBlock(bc, 16);
+            donu.addBlock(bc, 16);
             if (asc19) {
                 deca.buff<MS::PLATED_ARMOR>(3);
                 donu.buff<MS::PLATED_ARMOR>(3);
@@ -1725,6 +1725,7 @@ void Monster::takeTurn(BattleContext &bc) {     // todo, maybe for monsters that
         case MMID::AWAKENED_ONE_REBIRTH: {
             maxHp = asc9 ? 320 : 300;
             curHp = maxHp;
+            scaleHpForModifier(bc);
             halfDead = false;
             miscInfo = true;
             strength = std::max(0,strength);
@@ -1785,8 +1786,8 @@ void Monster::takeTurn(BattleContext &bc) {     // todo, maybe for monsters that
 
 
         case MMID::SPIRE_SHIELD_FORTIFY: // 2
-            addBlock(30);
-            bc.monsters.arr[1].addBlock(30);
+            addBlock(bc, 30);
+            bc.monsters.arr[1].addBlock(bc, 30);
             if (lastMoveBefore(MonsterMoveId::SPIRE_SHIELD_SMASH) || lastMoveBefore(MonsterMoveId::INVALID)) {
                 setMove(MonsterMoveId::SPIRE_SHIELD_BASH);
             } else {
@@ -3348,6 +3349,8 @@ void Monster::initSpawnedMonster(BattleContext &bc, const MonsterId monsterId, c
     id = monsterId;
     curHp = hp;
     maxHp = hp;
+    // The only callers are the slime splits, whose hp is derived from the (already scaled) parent HP. Scaling again
+    // here would compound the modifier. Independently spawned monsters go through construct(), which scales.
     rollMove(bc);
 }
 

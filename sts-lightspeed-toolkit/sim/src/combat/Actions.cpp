@@ -105,7 +105,7 @@ Action Actions::VampireAttack(int damage) {
         const int hpBefore = bc.player.curHp;
         bc.player.attacked(bc, mIdx, damage);
         if (m.isAlive()) {
-            m.heal(std::min({damage, static_cast<int>(bc.player.lastAttackUnblockedDamage), hpBefore}));
+            m.heal(bc, std::min({damage, static_cast<int>(bc.player.lastAttackUnblockedDamage), hpBefore}));
         }
     }};
 }
@@ -124,7 +124,7 @@ Action Actions::HealPlayer(int amount) {
 
 Action Actions::MonsterGainBlock(int idx, int amount) {
     return {[=] (BattleContext &bc) {
-        bc.monsters.arr[idx].block += amount;
+        bc.monsters.arr[idx].addBlock(bc, amount);
     }};
 }
 
@@ -474,7 +474,7 @@ Action Actions::GainBlockRandomEnemy(int sourceMonster, int amount) {
             targetIdx = sourceMonster;
         }
 
-        bc.monsters.arr[targetIdx].addBlock(amount);
+        bc.monsters.arr[targetIdx].addBlock(bc, amount);
     }};
 }
 
@@ -539,6 +539,7 @@ Action Actions::SpawnTorchHeads() {
             torchHead.construct(bc, MonsterId::TORCH_HEAD, idx);
             bc.monsters.gameListSpawn(idx, MonsterGroup::collectorTorchX(idx));
             torchHead.initHp(bc.monsterHpRng, bc.ascension); // bug somewhere in game
+            torchHead.scaleHpForModifier(bc);                // the second initHp overwrote the scaled HP
             torchHead.setMove(MMID::TORCH_HEAD_TACKLE);
             torchHead.buff<MS::MINION>();
 

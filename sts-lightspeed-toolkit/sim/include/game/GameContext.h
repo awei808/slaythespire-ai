@@ -227,6 +227,10 @@ namespace sts {
 
         int act = 1;
         int ascension = 0;
+        // Training-only difficulty modifier, fixed for the whole run: 0 = the real game, 1 = every enemy stat
+        // (attack damage, max/current HP, block gain, healing and summons) is scaled by 5/6. The game never sets it;
+        // the trainer samples it per run and the episode log records it.
+        int modifier = 0;
         int floorNum = 0;
 
         CharacterClass cc;

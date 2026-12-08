@@ -102,6 +102,14 @@ bool Env::randomStartThin(std::uint64_t seed, double share, double thinShare) {
     return u >= share && u < share + thinShare;
 }
 
+int Env::randomModifier(std::uint64_t seed, double share) {
+    if (share <= 0.0) return 0;
+    if (share >= 1.0) return 1;
+    constexpr std::uint64_t MODIFIER_SALT = 0x94d049bb133111ebULL;   // independent of the start-deck draws
+    std::mt19937_64 rng(seed ^ MODIFIER_SALT);
+    return startDraw(rng) < share ? 1 : 0;
+}
+
 std::vector<CardId> Env::randomStartCards(std::uint64_t seed, CharacterClass character, double share, int maxCards) {
     if (share <= 0 || maxCards <= 0) return {};
     static const auto pools = [] {   // [class][common, uncommon, rare, any of them]
@@ -132,8 +140,9 @@ std::vector<CardId> Env::randomStartCards(std::uint64_t seed, CharacterClass cha
 }
 
 void Env::reset(std::uint64_t seed, int ascension, bool finalActAvailable, CharacterClass character,
-                const std::vector<CardId> &startCards, bool startThin) {
+                const std::vector<CardId> &startCards, bool startThin, int modifier) {
     gc = GameContext(character, seed, ascension);
+    gc.modifier = modifier == 1 ? 1 : 0;
     gc.setFinalActAvailable(finalActAvailable);
     for (const auto id : startCards) gc.deck.obtainRaw(Card(id));
     if (startThin) {
@@ -159,6 +168,7 @@ void Env::reset(std::uint64_t seed, int ascension, bool finalActAvailable, Chara
     episode = Episode();
     episode.seed = seed;
     episode.ascension = ascension;
+    episode.modifier = gc.modifier;
     episode.finalAct = finalActAvailable;
     episode.character = character;
     episode.startCards = startCards;
@@ -174,6 +184,7 @@ void Env::reset(std::uint64_t seed, int ascension, bool finalActAvailable, Chara
 
 void Env::start_combat(const CombatScenario &s) {
     gc = GameContext(s.character, s.seed, s.ascension);
+    gc.modifier = s.modifier == 1 ? 1 : 0;
     // The map is only consulted for a burning elite in battle setup; a scenario has no map position.
     if (gc.map) {
         gc.map->burningEliteX = gc.map->burningEliteY = -1;
@@ -214,6 +225,7 @@ void Env::start_combat(const CombatScenario &s) {
     episode = Episode();
     episode.seed = s.seed;
     episode.ascension = s.ascension;
+    episode.modifier = gc.modifier;
     episode.character = s.character;
     lastDeck = gc.deck.cards;
     lastRelics.clear();

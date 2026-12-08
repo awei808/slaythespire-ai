@@ -93,6 +93,7 @@ namespace sts::env {
     struct Episode {
         std::uint64_t seed = 0;
         int ascension = 0;
+        int modifier = 0;                    // 0 = real game, 1 = enemies scaled by 5/6 (training option)
         bool finalAct = true;
         CharacterClass character = CharacterClass::IRONCLAD;
         std::vector<std::uint8_t> actions;   // env action indices, in order: (seed, ascension, final act, actions) is the run
@@ -120,6 +121,7 @@ namespace sts::env {
     struct CombatScenario {
         std::uint64_t seed = 0;
         int ascension = 20;
+        int modifier = 0;
         int floor = 1;
         int act = 1;
         int hp = 70;
@@ -157,7 +159,7 @@ namespace sts::env {
 
         void reset(std::uint64_t seed, int ascension, bool finalActAvailable = true,
                    CharacterClass character = CharacterClass::IRONCLAD, const std::vector<CardId> &startCards = {},
-                   bool startThin = false);
+                   bool startThin = false, int modifier = 0);
         // Start one fight from a known state. The episode ends at the fight's end (combatOnly); no reward/map/shop
         // follows it. Used by the combat trainer; a normal reset leaves combatOnly false again.
         void start_combat(const CombatScenario &scenario);
@@ -167,6 +169,9 @@ namespace sts::env {
         // A further thinShare of runs start thin: true from randomStartThin, with no extra cards.
         static std::vector<CardId> randomStartCards(std::uint64_t seed, CharacterClass character, double share, int maxCards);
         static bool randomStartThin(std::uint64_t seed, double share, double thinShare);
+        // Training option: a deterministic function of the run seed alone. With probability ``share`` the run gets
+        // modifier 1 (enemies at 5/6); otherwise 0. Evaluation passes share 0, so it is always the real game there.
+        static int randomModifier(std::uint64_t seed, double share);
         [[nodiscard]] bool done() const { return gc.outcome != GameOutcome::UNDECIDED; }
         [[nodiscard]] bool won() const { return gc.outcome == GameOutcome::PLAYER_VICTORY; }
 

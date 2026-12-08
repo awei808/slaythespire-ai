@@ -16,7 +16,8 @@ from agent import N, StaticPolicy
 
 
 class GraphedPolicy:
-    MAX_KEEP = (N.OBS_LAYOUT["relics"][1], 10, 5, N.OBS_LAYOUT["choices"][1], 5)   # every slot: fits any layout
+    MAX_KEEP = (N.OBS_LAYOUT["relics"][1], 10, 5, N.OBS_LAYOUT["choices"][1], 5,
+                N.OBS_LAYOUT["draw"][1])   # every slot: fits any layout
 
     def __init__(self, agent, amp=True, limit=4):
         self.agent, self.amp, self.limit = agent, amp, limit

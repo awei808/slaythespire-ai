@@ -64,6 +64,9 @@ cp build/recorder/stsrecorder.jar truth/game/mods/stsrecorder.jar
 python examples/silent_a20/train.py --steps 30000000 --out runs/silent_a0 --ascension 0 --eval-ascensions 0,20 --compact --micro 256 --mem-cap 0.8
 # A0 达标后切 A20：从 A0 权重热启动（新 out，建议 --lr 0.0001 微调）
 python examples/silent_a20/train.py --steps 100000000 --out runs/silent_a20 --ascension 20 --eval-ascensions 0,20 --init runs/silent_a0/weights.pt --lr 0.0001 --compact --micro 1024
+# 下一架构（2026-12-08；旧权重不兼容）：敌人 modifier + draw 逐牌 token + 宏观 W + 人类 OOC 软先验
+# 0-30M 40% 的局敌人全属性 x5/6，30-100M 退火到 20%；评估永远 vanilla
+python examples/silent_a20/train.py --steps 100000000 --out runs/silent_a20_next --ascension 20 --eval-ascensions 0,20 --modifier --bc-prior 0.05 --w-every 4 --compact --micro 512 --mem-cap 0.8 --eval-every 2000000 --eval-runs 200
 # 同一 out 续训；A0 的 --micro 256 --mem-cap 0.8 必须带上，否则图池恢复 3.5 GB 会 OOM
 python examples/silent_a20/train.py --resume --steps 30000000 --out runs/silent_a0 --ascension 0 --eval-ascensions 0,20 --compact --micro 256 --mem-cap 0.8
 python examples/silent_a20/train.py --selftest
@@ -82,6 +85,7 @@ python verify/fork_check.py
 python verify/compact_check.py
 python verify/static_check.py
 python verify/reward_check.py
+python verify/architecture_check.py
 
 # 停止训练（在本机唯一可靠的方式）：后台进程收不到 Ctrl+C
 touch runs/silent_a0/STOP     # 它在当前 iteration 做完后存盘退出（最多等一个 iteration）
@@ -126,7 +130,8 @@ touch runs/silent_a0/STOP     # 它在当前 iteration 做完后存盘退出（�
 
 ## 当前状态
 
-- 仓库已合并为单一根仓库（2026-12-06）：toolkit 与 sim 的嵌套 `.git` 备份在 `.git-backup/`，根仓库跟踪全部源码；`core_version()` 改读 `sim/CORE_VERSION`，当前为 `f456349+combat-scenario`（新增单场战斗场景接口）。
+- **下一架构已实现（2026-12-08）**：每局敌人整体 ×5/6 的 `modifier`（`--modifier`，40%→20% 退火、评估 vanilla）、draw pile 逐牌 token（dense 194）、宏观 W 读出（`--w-every`，辅助 MSE、body detach）、人类 OOC 软先验（`--bc-prior`，卡牌+营火，`beta*log p` 无硬 mask）。`verify/architecture_check.py` 与 `compact/static/fork/combat/reward_check` 全过；`train.py --smoke --modifier --bc-prior 0.05 --w-every 1` 跑通。旧权重不兼容新 token 布局，需从零训练。详见 `PROGRESS.md` 1.22。
+- 仓库已合并为单一根仓库（2026-12-06）：toolkit 与 sim 的嵌套 `.git` 备份在 `.git-backup/`，根仓库跟踪全部源码；`core_version()` 改读 `sim/CORE_VERSION`，当前为 `f456349+combat-scenario+action-facts+enemy-modifier`。
 - **本机 A0 训练已完成**：`runs/silent_a0` 跑到 30,015,488 步正常退出（2026-12-06 18:13），最终评估 200 局/档：A0 0 胜/floor 23.3，A20 0 胜/floor 11.3；`--micro 256 --mem-cap 0.8` 后期约 1,400–2,100 步/秒、峰值 1.77 GB。GPU 已空闲；A0 胜率未达标，暂不切 A20。第一次 A20 基线（完整 token 路径，3.54M 步，未存盘）日志在 `runs/silent_a20_tree_k4_attempt1_dense/`。
 - **AMD Radeon Cloud A0 训练已完成**：最终 **60,030,976 步**；最终 200 局 A0 0 胜/floor 26.5（max 50）、A20 0 胜/floor 11.9（max 33）。归档 144,634 局里有 **2 个唯一胜局 + 1 个 floor 55 心脏失败**（真实初始卡组，replay 均通过）；固定 200 局 eval 的 0 胜与约 0.001–0.005% 的胜率一致。权重/日志/归档在 `runs/amd_final/`（`wins/`、`act4.jsonl`、`top50.jsonl`、`episodes.jsonl`），监控任务已停止。详见 `PROGRESS.md` 1.15。
 - **人类数据与局外 BC（2026-12-06）**：`data/sts_human/A20runs.json` 有 1,557 局干净静默 A20 胜局；`examples/silent_a20/human_bc.py` 在 80/10/10 按局切分上得到卡牌 test top1 66.7%/top3 97.5%、路线 50.5%/84.8%、营火 72.6%；模型在 `runs/human_bc/`。数据没有战斗动作，局内只能用 HP/结果差分强化学习。

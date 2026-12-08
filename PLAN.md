@@ -1,6 +1,6 @@
 # 下一步训练计划（2026-12-08，草案）
 
-状态：**草案，待确认**。核心决定：**弃用旧权重，使用新架构从零训练，直接训练 A20**；训练样本做每局固定的轻度降难度；宏观牌组质量交给长期价值 W / 人类 OOC BC 先验。
+状态：**已实现，待开训**（2026-12-08）。核心决定：**弃用旧权重，使用新架构从零训练，直接训练 A20**；训练样本做每局固定的轻度降难度；宏观牌组质量交给长期价值 W / 人类 OOC BC 先验。实现与测试记录见 `PROGRESS.md` 1.22。
 
 ## 1. 目标
 
@@ -102,7 +102,7 @@
 
 ## 7. 实施顺序（建议）
 
-1. 新架构（draw pile token + W/辅助 head + BC 接口）与 sim 降难度 flag，跑 `compact_check` / `static_check` / `fork_check`。
-2. 小规模 smoke（1–2M 步）确认训练/评估分布、flag 记录、replay 和 fork 一致。
-3. 100M 正式训练；30M/50M/100M 各做一次 1k 配对评估 + 营火/商店结构统计。
+1. ✅ 新架构（draw pile token + W/辅助 head + BC 接口）与 sim 降难度 flag；`compact_check` / `static_check` / `fork_check` / `combat_check` / `reward_check` / `architecture_check` 全过。
+2. ✅ 小规模 smoke（A20 24,576 步，`--modifier --bc-prior 0.05 --w-every 1`）确认训练/评估分布、flag 记录、replay 和 fork 一致。
+3. 100M 正式训练；30M/50M/100M 各做一次 1k 配对评估 + 营火/商店结构统计。当前 W 只是辅助读出，不直接参与动作选择；若 50M gate 不过，优先把 W 接入搜索/牌组奖励，而不是继续加 PPO 步数。
 4. 50M gate：牌组结构指标是否向人类靠拢；不动则调整 W/BC 或加入牌组质量奖励/搜索。
