@@ -15,3 +15,11 @@
 trace.log
 __pycache__/
 *.pyc
+
+# 本地 AMD 传输/打包产物与人类数据（大文件，不入库）
+/.amd_upload/
+/data/
+/pack/p1_amd/
+/pack/p2_amd/
+/pack/p1_amd.tar.gz
+/pack/p2_amd.tar.gz
