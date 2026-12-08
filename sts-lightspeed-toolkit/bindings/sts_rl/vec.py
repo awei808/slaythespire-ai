@@ -64,6 +64,17 @@ class StsVecEnv:
         self._len[:] = 0
         return self._out(self.native.obs), {"mask": self._out(self.native.mask)}
 
+    def reset_seeds(self, seeds):
+        """Reset slot i with exactly ``seeds[i]``. Unlike ``reset(seed)`` the seed table does not depend on ``n``:
+        evaluation can chunk one fixed list and every checkpoint sees the same seeds (paired evaluation)."""
+        seeds = [int(s) for s in seeds]
+        if len(seeds) != self.n:
+            raise ValueError(f"need {self.n} seeds, got {len(seeds)}")
+        self.native.reset(seeds)
+        self._ret[:] = 0
+        self._len[:] = 0
+        return self._out(self.native.obs), {"mask": self._out(self.native.mask)}
+
     def step(self, actions):
         v = self.native
         actions = np.asarray(actions, dtype=np.int32)
