@@ -4,7 +4,7 @@ from typing import List, Optional
 import numpy as np
 
 from . import native
-from .rewards import RewardConfig, relic_ids
+from .rewards import CombatShaping, RewardConfig, relic_ids
 from .seeds import run_seed
 
 
@@ -46,6 +46,8 @@ class StsVecEnv:
         self.threads = threads or min(n, os.cpu_count() or 1)
         self.max_steps = max_steps
         self.reward_config = reward or RewardConfig()
+        self.shaping = (CombatShaping(n, self.reward_config)
+                        if (self.reward_config.cards or self.reward_config.noprog) else None)
         self.stats, self.archive, self.copy = stats, archive, copy
         chars = [characters] * n if isinstance(characters, (str, int, np.integer)) else list(characters)
         if len(chars) != n:
@@ -60,6 +62,8 @@ class StsVecEnv:
     # ---------------------------------------------------------------- core API
     def reset(self, seed: int = 0):
         self.native.reset([run_seed(seed, i) for i in range(self.n)])
+        if self.shaping is not None:
+            self.shaping.reset()
         self._ret[:] = 0
         self._len[:] = 0
         return self._out(self.native.obs), {"mask": self._out(self.native.mask)}
@@ -71,6 +75,8 @@ class StsVecEnv:
         if len(seeds) != self.n:
             raise ValueError(f"need {self.n} seeds, got {len(seeds)}")
         self.native.reset(seeds)
+        if self.shaping is not None:
+            self.shaping.reset()
         self._ret[:] = 0
         self._len[:] = 0
         return self._out(self.native.obs), {"mask": self._out(self.native.mask)}
@@ -82,6 +88,7 @@ class StsVecEnv:
         if bad.any():   # checked before stepping, so a caught error leaves every slot and its return unchanged
             raise ValueError(f"{int(bad.sum())} actions were not valid (slots {np.flatnonzero(bad)[:8].tolist()})")
         need_relics = bool(self.reward_config.relic or self.reward_config.boss_relic)
+        ctx = self.shaping.before(v.obs, actions) if self.shaping is not None else None
         before = v.obs[:, :NG].copy()
         before_relics = relic_ids(v.obs) if need_relics else None
         v.step(actions)
@@ -95,6 +102,8 @@ class StsVecEnv:
                 after_relics[ended] = relic_ids(v.final_obs[ended])
         reward = self.reward_config.compute(before, after, won, term & ~won, actions == native.ACT_END_TURN,
                                             before_relics=before_relics, after_relics=after_relics)
+        if self.shaping is not None:
+            reward = reward + self.shaping.after(v.obs, v.final_obs, actions, ended, ctx).astype(np.float32)
         self._ret += reward
         self._len += 1
         self.total_steps += self.n
@@ -123,6 +132,8 @@ class StsVecEnv:
         runs differ only in what is played after the fork. The overwritten runs are dropped, not reported; their slots
         keep their own seed sequences for the next reset."""
         self.native.fork([int(s) for s in src], [int(d) for d in dst])
+        if self.shaping is not None:
+            self.shaping.fork([int(s) for s in src], [int(d) for d in dst])
 
     # ---------------------------------------------------------------- inspection
     def episode(self, i: int) -> dict:

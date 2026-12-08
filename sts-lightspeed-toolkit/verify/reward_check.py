@@ -9,14 +9,143 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bindings"))
 from sts_rl import RewardConfig, native  # noqa: E402
+from sts_rl.rewards import CombatShaping  # noqa: E402
 
 N = 16
+PL_OFF = native.OBS_LAYOUT["player"][0]
+MO_OFF, MO_ROWS, MO_W = native.OBS_LAYOUT["monsters"]
+HA_OFF, HA_ROWS, HA_W = native.OBS_LAYOUT["hand"]
+STRIKE = native.CARD_NAMES.index("Strike")
+DEFEND = native.CARD_NAMES.index("Defend")
+FOOTWORK = native.CARD_NAMES.index("Footwork")
+ACROBATICS = native.CARD_NAMES.index("Acrobatics")
+DEBUFF = {k: native.MONSTER_BASE + list(native.MONSTER_STATUS_NAMES).index(k)
+          for k in ("POISON", "VULNERABLE", "WEAK")}
+
+
+def combat_obs(hp=50, block=0, energy=3, turn=1, dmg=0, hits=0, card=STRIKE, up=0):
+    """One full observation in battle: monster 0 has ``hp``, the player is on ``turn`` with ``block``/``energy``,
+    hand slot 0 holds ``card``; dmg/hits are the monster's visible attack intent."""
+    o = np.zeros((1, native.OBS_SIZE), np.float32)
+    o[0, 7] = 1
+    o[0, MO_OFF] = 1
+    o[0, MO_OFF + 1] = hp
+    o[0, MO_OFF + 2] = 100
+    o[0, MO_OFF + 7] = 1
+    o[0, MO_OFF + 8] = dmg
+    o[0, MO_OFF + 9] = hits
+    o[0, PL_OFF + 2] = block
+    o[0, PL_OFF + 3] = energy
+    o[0, PL_OFF + 4] = turn
+    o[0, PL_OFF + 5] = 5
+    o[0, PL_OFF + 6] = 10
+    o[0, HA_OFF] = card
+    o[0, HA_OFF + 1] = up
+    return o
+
+
+def shaping_step(sh, before, after, action, ended=False):
+    """One decision step through CombatShaping; returns the shaping reward of the step."""
+    a = np.array([action], np.int32)
+    ctx = sh.before(before, a)
+    return float(sh.after(after, after, a, np.array([ended]), ctx)[0])
 
 
 def row(hp=70, max_hp=70, gold=0, floor=1, act=1, in_battle=0, room=0):
     o = np.zeros(N, np.float32)
     o[[0, 1, 2, 3, 4, 7, 8]] = [hp, max_hp, gold, floor, act, in_battle, room]
     return o
+
+
+def combat_shaping_checks():
+    """Card-play reward, progress gate, per-turn/per-fight caps, no-progress penalty, fork and reset."""
+    cfg = RewardConfig(cards=0.004, cards_turn_cap=10, cards_fight_cap=50, cards_need_progress=True,
+                       noprog_after=3, noprog=-0.03, noprog_fight_cap=-0.30)
+    # a damaging turn pays a card and keeps it; ending the turn after it costs nothing
+    sh = CombatShaping(1, cfg)
+    b = combat_obs(hp=50, energy=3, turn=1, dmg=10, hits=1)
+    a = combat_obs(hp=45, energy=2, turn=1, dmg=10, hits=1)
+    assert abs(shaping_step(sh, b, a, 0) - 0.004) < 1e-9
+    assert abs(shaping_step(sh, a, combat_obs(hp=45, energy=3, turn=2, dmg=0, hits=0), 80)) < 1e-9
+    assert sh.np_len[0] == 0
+
+    # no progress: a Defend into no attack pays nothing, and the third consecutive turn adds -0.03
+    for k in range(1, 4):
+        turn = 1 + k
+        b = combat_obs(hp=45, energy=3, turn=turn, dmg=0, hits=0, card=DEFEND)
+        a = combat_obs(hp=45, block=5, energy=2, turn=turn, dmg=0, hits=0, card=DEFEND)
+        assert shaping_step(sh, b, a, 0) == 0
+        r = shaping_step(sh, a, combat_obs(hp=45, energy=3, turn=turn + 1, dmg=0, hits=0, card=DEFEND), 80)
+        assert abs(r - (0.0 if k < 3 else -0.03)) < 1e-9, (k, r)
+    assert sh.np_len[0] == 3 and abs(sh.fight_np[0] + 0.03) < 1e-9
+
+    # the per-fight penalty cap: an almost-full fight only pays the room left
+    sh.fight_np[0] = -0.29
+    b = combat_obs(hp=45, energy=3, turn=5, dmg=0, hits=0, card=DEFEND)
+    a = combat_obs(hp=45, block=5, energy=2, turn=5, dmg=0, hits=0, card=DEFEND)
+    assert shaping_step(sh, b, a, 0) == 0
+    r = shaping_step(sh, a, combat_obs(hp=45, energy=3, turn=6, dmg=0, hits=0, card=DEFEND), 80)
+    assert abs(r + 0.01) < 1e-9, r
+    assert abs(sh.fight_np[0] + 0.30) < 1e-9
+
+    # per-turn cap: 12 paid cards a turn pay 10
+    sh = CombatShaping(1, cfg)
+    hp, total = 1000, 0.0
+    for _ in range(12):
+        b = combat_obs(hp=hp, energy=3, turn=1, card=STRIKE)
+        hp -= 1
+        a = combat_obs(hp=hp, energy=2, turn=1, card=STRIKE)
+        total += shaping_step(sh, b, a, 0)
+    assert abs(total - 10 * 0.004) < 1e-9, total
+    assert shaping_step(sh, combat_obs(hp=hp, energy=3, turn=1, card=STRIKE),
+                        combat_obs(hp=hp, energy=3, turn=2, card=STRIKE), 80) == 0
+
+    # per-fight cap: six turns of ten cards pay 50
+    sh = CombatShaping(1, cfg)
+    hp, total = 1000, 0.0
+    for turn in range(1, 7):
+        for _ in range(10):
+            b = combat_obs(hp=hp, energy=3, turn=turn, card=STRIKE)
+            hp -= 1
+            a = combat_obs(hp=hp, energy=2, turn=turn, card=STRIKE)
+            total += shaping_step(sh, b, a, 0)
+        total += shaping_step(sh, combat_obs(hp=hp, energy=3, turn=turn, card=STRIKE),
+                              combat_obs(hp=hp, energy=3, turn=turn + 1, card=STRIKE), 80)
+    assert abs(total - 50 * 0.004) < 1e-9, total
+
+    # a Defend that actually blocks an attack is progress and pays; a draw-only play pays nothing
+    sh = CombatShaping(1, cfg)
+    b = combat_obs(hp=50, energy=3, turn=1, dmg=10, hits=1, card=DEFEND)
+    a = combat_obs(hp=50, block=5, energy=2, turn=1, dmg=10, hits=1, card=DEFEND)
+    assert abs(shaping_step(sh, b, a, 0) - 0.004) < 1e-9
+    assert shaping_step(sh, a, combat_obs(hp=50, energy=3, turn=2, dmg=0, hits=0, card=DEFEND), 80) == 0
+    assert sh.np_len[0] == 0
+    sh = CombatShaping(1, cfg)
+    b = combat_obs(hp=50, energy=3, turn=1, dmg=0, hits=0, card=ACROBATICS)
+    a = combat_obs(hp=50, energy=2, turn=1, dmg=0, hits=0, card=ACROBATICS)
+    assert shaping_step(sh, b, a, 0) == 0
+
+    # a power is progress even with no damage, block or energy gain
+    sh = CombatShaping(1, cfg)
+    b = combat_obs(hp=50, energy=3, turn=1, dmg=10, hits=1, card=FOOTWORK)
+    a = combat_obs(hp=50, energy=2, turn=1, dmg=10, hits=1, card=FOOTWORK)
+    assert abs(shaping_step(sh, b, a, 0) - 0.004) < 1e-9
+    assert shaping_step(sh, a, combat_obs(hp=50, energy=3, turn=2, dmg=10, hits=1, card=FOOTWORK), 80) == 0
+    assert sh.np_len[0] == 0
+
+    # fork copies the state; reset clears it
+    sh = CombatShaping(2, cfg)
+    b = np.concatenate([combat_obs(hp=50, energy=3, turn=1, dmg=10, hits=1)] * 2)
+    a = np.concatenate([combat_obs(hp=45, energy=2, turn=1, dmg=10, hits=1)] * 2)
+    act = np.array([0, 0], np.int32)
+    ctx = sh.before(b, act)
+    sh.after(a, a, act, np.array([False, False]), ctx)
+    assert sh.plays.tolist() == [1, 1] and sh.in_fight.all()
+    sh.plays[1], sh.in_fight[1] = 0, False
+    sh.fork([0], [1])
+    assert sh.plays[1] == sh.plays[0] == 1 and sh.in_fight[1] and sh.turn[1] == 1
+    sh.reset()
+    assert not sh.in_fight.any() and not sh.plays.any()
 
 
 def main():
@@ -101,6 +230,7 @@ def main():
     o1[0, off] = plain_id
     o1[1, off] = boss_id
     assert np.allclose(c.compute(o0, o1, zero(2), zero(2)), [0.15, 0.45])
+    combat_shaping_checks()
     print("reward check: OK")
 
 
