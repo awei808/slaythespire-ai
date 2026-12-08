@@ -81,7 +81,7 @@ def main():
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(a.config, out / "config.json")
-    torch.save({"agent": converted}, out / "weights.pt")
+    torch.save({"agent": converted, "model": cfg["model"], "steps": ck["step"]}, out / "weights.pt")
     torch.save({"agent": converted, "opt": opt, "step": ck["step"], "resets": ck.get("resets", 0),
                 "ascension": ck.get("ascension", 20)}, out / "train_state.pt")
     print(f"wrote {out}/weights.pt and train_state.pt at step {ck['step']:,}; "
