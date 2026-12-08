@@ -65,6 +65,7 @@ namespace sts {
         static Action HealPlayer(int amount);
 
         static Action MonsterGainBlock(int idx, int amount);
+        static Action MonsterGainBlockRaw(int idx, int amount);   // amount already scaled (SMASH)
         static Action RollMove(int monsterIdx);
         static Action ReactiveRollMove(); // for writhing mass
 

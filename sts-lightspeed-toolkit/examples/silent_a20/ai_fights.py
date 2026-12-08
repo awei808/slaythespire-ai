@@ -121,7 +121,8 @@ def main():
     rows, dropped = [], defaultdict(int)
     for line in open(a.episodes, encoding="utf-8"):
         ep = json.loads(line)
-        if ep.get("start_cards") or ep.get("start_thin") or ep.get("ascension") != 20:
+        if (ep.get("start_cards") or ep.get("start_thin") or int(ep.get("modifier", 0)) != 0
+                or ep.get("ascension") != 20):
             dropped["not_real_a20"] += 1
             continue
         for f in ep.get("path") or []:

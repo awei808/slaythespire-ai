@@ -1800,7 +1800,10 @@ void Monster::takeTurn(BattleContext &bc) {     // todo, maybe for monsters that
         case MMID::SPIRE_SHIELD_SMASH: { // 3
             const auto damageOutput = calculateAttackDamageToPlayer(bc, asc3 ? 38 : 34);
             bc.addToBot( Actions::AttackPlayer(idx, damageOutput) );
-            bc.addToBot( Actions::MonsterGainBlock(idx, asc18 ? 99 : damageOutput));
+            // A<18: block equals the (already scaled) damage, so it must not be scaled again. A18+: the fixed 99 is
+            // a base value and goes through the normal scaled path.
+            bc.addToBot(asc18 ? Actions::MonsterGainBlock(idx, 99)
+                              : Actions::MonsterGainBlockRaw(idx, damageOutput));
             bc.addToBot( Actions::RollMove(idx) );
             break;
         }

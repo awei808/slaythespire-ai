@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bindings"))
 sys.path.insert(0, str(ROOT / "examples" / "silent_a20"))
 
-from sts_rl import N_ACTIONS, native  # noqa: E402
+from sts_rl import N_ACTIONS, native, replay  # noqa: E402
 
 from agent import EmbedAgent, no_unpick, token_keep  # noqa: E402
 from ooc import SoftBCPrior  # noqa: E402
@@ -31,6 +31,99 @@ G_OFF = L["global"][0]
 SCREEN = 6
 ENCOUNTER = {name: i for i, name in enumerate(native.ENCOUNTER_NAMES)}
 STRIKE, DEFEND = native.CARD_NAMES.index("Strike"), native.CARD_NAMES.index("Defend")
+BLUDGEON = native.CARD_NAMES.index("Bludgeon")
+INTENTS = {name: i for i, name in enumerate(native.INTENT_NAMES)}
+MONSTERS = {name: i for i, name in enumerate(native.MONSTER_NAMES)}
+
+
+def combat(enc, modifier, *, ascension=20, seed=1, hp=500, deck=None, act=1):
+    e = native.Env()
+    e.start_combat({"seed": seed, "ascension": ascension, "modifier": modifier, "floor": 1, "act": act,
+                    "hp": hp, "max_hp": hp, "encounter": ENCOUNTER[enc], "character": "SILENT",
+                    "deck": deck or [DEFEND] * 10, "relics": [], "potions": []})
+    return e
+
+
+def monsters(o):
+    """The occupied monster rows as dicts; intent and id are raw ids (obs stores id + 1)."""
+    mo, rows, w = L["monsters"]
+    r = o[mo:mo + rows * w].reshape(rows, w)
+    return [{"id": int(x[0]) - 1, "hp": int(x[1]), "max_hp": int(x[2]), "block": int(x[3]),
+             "intent": (int(x[7]) - 1) if x[7] else -1, "dmg": int(x[8]), "hits": int(x[9])}
+            for x in r if x[0]]
+
+
+def end_turn(e):
+    o0 = e.observe()
+    assert e.step(80)
+    return o0, e.observe()
+
+
+def play_first(e, card):
+    o = e.observe()
+    hand = o[L["hand"][0]:L["hand"][0] + L["hand"][1] * L["hand"][2]].reshape(L["hand"][1], L["hand"][2])
+    for slot in range(L["hand"][1]):
+        a = slot * 5
+        if int(hand[slot, 0]) - 1 == card and e.is_valid(a):
+            assert e.step(a)
+            return True
+    return False
+
+
+def lagavulin_block(modifier):
+    e = combat("Lagavulin", modifier)
+    before = monsters(e.observe())[0]["block"]
+    _, after = end_turn(e)
+    return before, monsters(after)[0]["block"]
+
+
+def smash_block(modifier, ascension=0):
+    e = combat("Shield And Spear", modifier, ascension=ascension, seed=7, deck=[DEFEND] * 10, act=4)
+    for _ in range(8):
+        before, after = end_turn(e)
+        sh = monsters(before)[0]
+        if sh["intent"] == INTENTS["ATTACK_DEFEND"] and sh["dmg"] >= 30:
+            return sh["dmg"], monsters(after)[0]["block"]
+    return None
+
+
+def suck_heal(modifier, ascension):
+    e = combat("Shell Parasite", modifier, ascension=ascension, seed=123, deck=[BLUDGEON] * 10 + [DEFEND] * 10, act=2)
+    for _ in range(8):
+        play_first(e, BLUDGEON)
+        oa = e.observe()
+        _, ob = end_turn(e)
+        h0, h1 = monsters(oa)[0]["hp"], monsters(ob)[0]["hp"]
+        if h1 > h0:
+            return h1 - h0
+        if h1 <= 0:
+            break
+    return None
+
+
+def surrounded_damage(modifier, ascension=20):
+    """The displayed total of a turn with SURROUNDED vs the player's actual HP loss (no block is played)."""
+    e = combat("Shield And Spear", modifier, ascension=ascension, seed=7, deck=[DEFEND] * 10, act=4)
+    for _ in range(8):
+        before = monsters(e.observe())
+        hp0 = float(e.observe()[L["player"][0]])
+        _, after = end_turn(e)
+        hp1 = float(after[L["player"][0]])
+        sh = before[0]
+        if sh["intent"] == INTENTS["ATTACK_DEFEND"] and sh["dmg"] >= 40:
+            shown = sum(r["dmg"] * r["hits"] for r in before)
+            return shown, int(round(hp0 - hp1))
+    return None
+
+
+def summon_hps(enc, modifier, rounds=3, act=3):
+    e = combat(enc, modifier, deck=[DEFEND] * 10, act=act)
+    for _ in range(rounds):
+        _, o = end_turn(e)
+        rows = monsters(o)
+        if len(rows) > 1:
+            return [(r["id"], r["hp"]) for r in rows]
+    return [(r["id"], r["hp"]) for r in monsters(e.observe())]
 
 
 def archived_states(limit=4000):
@@ -140,6 +233,60 @@ def main():
     print(f"modifier: Jaw Worm hp {hp0}->{hp1}, intent {dmg0}->{dmg1}; Spheric block {blk0}->{blk1}  "
           f"{'ok' if good else 'FAIL'}")
     ok &= good
+
+    # 5. derived values are scaled exactly once: Lagavulin's Metallicize, Suck's heal and SMASH's block
+    lag0, lag1 = lagavulin_block(0), lagavulin_block(1)
+    suck0, suck1 = suck_heal(0, 0), suck_heal(1, 0)
+    suck20_0, suck20_1 = suck_heal(0, 20), suck_heal(1, 20)
+    smash0, smash1 = smash_block(0, 0), smash_block(1, 0)
+    smash20 = smash_block(1, 20)
+    sur0, sur1 = surrounded_damage(0), surrounded_damage(1)
+    derived = (lag1[0] == lag0[0] * 5 // 6 and lag1[1] == lag0[1] * 5 // 6
+               and suck0 is not None and suck1 == suck0 * 5 // 6
+               and suck20_0 is not None and suck20_1 == suck20_0 * 5 // 6
+               and smash0 is not None and smash1 is not None
+               and smash0[1] == smash0[0] and smash1[1] == smash1[0]
+               and smash20 is not None and smash20[1] == 99 * 5 // 6
+               and sur0 is not None and sur1 is not None and sur0[0] == sur0[1] and sur1[0] == sur1[1])
+    print(f"derived scaling: Lagavulin block {lag0}->{lag1}, Suck heal A0 {suck0}->{suck1} "
+          f"A20 {suck20_0}->{suck20_1}, SMASH damage/block A0 {smash0}->{smash1}, A20 fixed block {smash20}; "
+          f"SURROUNDED shown/actual {sur0}->{sur1}  {'ok' if derived else 'FAIL'}")
+    ok &= derived
+
+    # 6. summons and player-side invariance
+    c0, c1 = summon_hps("Collector", 0), summon_hps("Collector", 1)
+    a0, a1 = summon_hps("Automaton", 0, act=2), summon_hps("Automaton", 1, act=2)
+    r0, r1 = summon_hps("Reptomancer", 0, act=3), summon_hps("Reptomancer", 1, act=3)
+    scaled = all(len(x) == len(y) and all(b[1] == a[1] * 5 // 6 for a, b in zip(x, y))
+                 for x, y in ((c0, c1), (a0, a1), (r0, r1)))
+    e0 = combat("Spheric Guardian", 0, deck=[STRIKE] * 10 + [DEFEND] * 10)
+    e1 = combat("Spheric Guardian", 1, deck=[STRIKE] * 10 + [DEFEND] * 10)
+    o0, m0, o1, m1 = e0.observe(), e0.mask(), e1.observe(), e1.mask()
+    mo, rows, w = L["monsters"]
+    o0, o1 = o0.copy(), o1.copy()
+    o0[mo:mo + rows * w] = 0
+    o1[mo:mo + rows * w] = 0                         # the monster block is the only part the modifier may change
+    player_same = np.array_equal(m0, m1) and np.allclose(o0, o1)
+    print(f"summons: Collector {c0}->{c1}, Automaton {a0}->{a1}, Reptomancer {r0}->{r1}; "
+          f"player obs/mask outside monster block unchanged  {'ok' if scaled and player_same else 'FAIL'}")
+    ok &= scaled and player_same
+
+    # 7. a modifier run replays from (seed, actions)
+    e = native.Env()
+    e.reset(12345, 20, True, "SILENT", [], False, 1)
+    for k in range(200):
+        valid = np.flatnonzero(e.mask())
+        assert e.step(int(valid[(k * 11) % len(valid)]))
+        if e.done:
+            break
+    ep = e.episode()
+    rp = replay.resimulate({**ep, "final_act": True})
+    diff = replay.check(ep, rp)
+    rep = int(ep["modifier"]) == 1 and not diff
+    print(f"modifier replay: modifier {ep['modifier']}, floor {ep['floor']}, hp {ep['hp']}, "
+          f"diff {diff}  {'ok' if rep else 'FAIL'}")
+    ok &= rep
+
     print("architecture check: OK" if ok else "architecture check: FAIL")
     return 0 if ok else 1
 

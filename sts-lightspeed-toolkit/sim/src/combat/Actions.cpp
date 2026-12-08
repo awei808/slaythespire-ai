@@ -105,7 +105,8 @@ Action Actions::VampireAttack(int damage) {
         const int hpBefore = bc.player.curHp;
         bc.player.attacked(bc, mIdx, damage);
         if (m.isAlive()) {
-            m.heal(bc, std::min({damage, static_cast<int>(bc.player.lastAttackUnblockedDamage), hpBefore}));
+            // damage already carries the modifier (calculateAttackDamageToPlayer): heal it raw
+            m.healRaw(std::min({damage, static_cast<int>(bc.player.lastAttackUnblockedDamage), hpBefore}));
         }
     }};
 }
@@ -125,6 +126,12 @@ Action Actions::HealPlayer(int amount) {
 Action Actions::MonsterGainBlock(int idx, int amount) {
     return {[=] (BattleContext &bc) {
         bc.monsters.arr[idx].addBlock(bc, amount);
+    }};
+}
+
+Action Actions::MonsterGainBlockRaw(int idx, int amount) {
+    return {[=] (BattleContext &bc) {
+        bc.monsters.arr[idx].addBlockRaw(amount);
     }};
 }
 

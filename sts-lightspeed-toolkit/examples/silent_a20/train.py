@@ -45,7 +45,8 @@ from rollout import Rollout, autocast, collect, returns  # noqa: E402
 from tree import Tree  # noqa: E402
 
 EVAL_SEED = 777     # evaluations only; training seeds are run_seed(--seed + 1000 * restarts, i) and on
-REAL = lambda e: "start_cards" not in e and "start_thin" not in e  # noqa: E731  (a real game: the starter deck)
+REAL = lambda e: ("start_cards" not in e and "start_thin" not in e  # noqa: E731  (a real game: the starter deck)
+                  and int(e.get("modifier", 0)) == 0)
 
 
 @torch.no_grad()
@@ -92,11 +93,12 @@ def ep_scalars(eps):
             "deck": float(np.mean([len(e.get("deck", [])) for e in eps]))}
 
 
-def save(out, agent, opt, step, resets, cfg, tr, asc, milestone=False):
+def save(out, agent, opt, step, resets, cfg, tr, asc, milestone=False, opt_w=None, modifier=None):
     sd = agent.state_dict()
-    torch.save({"agent": sd, "steps": step, "model": cfg["model"], "training": tr, "ascension": asc},
-               out / "weights.pt")
-    torch.save({"agent": sd, "opt": opt.state_dict(), "step": step, "resets": resets, "ascension": asc},
+    torch.save({"agent": sd, "steps": step, "model": cfg["model"], "training": tr, "ascension": asc,
+                "modifier": modifier}, out / "weights.pt")
+    torch.save({"agent": sd, "opt": opt.state_dict(), "step": step, "resets": resets, "ascension": asc,
+                "opt_w": opt_w.state_dict() if opt_w is not None else None, "modifier": modifier},
                out / "train_state.pt")
     if milestone:
         (out / "milestones").mkdir(exist_ok=True)
@@ -138,6 +140,8 @@ def main():
                     help="training-only enemy easing: each run gets modifier 1 (all enemy attack/HP/block/heal/summon "
                          "stats x5/6) with probability 40%% early, annealed to 20%% at 100M. Evaluation is always vanilla. "
                          "Default: config's 'modifier' (false)")
+    ap.add_argument("--no-modifier", action="store_true",
+                    help="turn the training-only enemy easing off even if the config or a resumed run has it on")
     ap.add_argument("--micro", type=int, default=1024, help="samples per forward and backward in the update")
     ap.add_argument("--compact", action="store_true", help="leave out the empty token slots of each batch (the same "
                     "output for less work: a state fills about 20 of the 75), alike states in one micro-batch")
@@ -231,7 +235,22 @@ def main():
         a.steps = min(a.steps, 256 * 8 * 12)
     if a.no_start_share:
         tr.update(start_share=0.0, start_max=0, thin_share=0.0)
-    modifier_on = bool(tr.get("modifier", False)) if a.modifier is None else a.modifier
+    # --resume keeps the easing it was trained with unless the CLI/config says otherwise. Read it before modifier_on;
+    # the agent/optimizer checkpoint is loaded further down.
+    resumed_modifier = None
+    if a.resume and (Path(a.out) / "train_state.pt").is_file():
+        resumed_modifier = torch.load(Path(a.out) / "train_state.pt", map_location="cpu",
+                                      weights_only=True).get("modifier")
+    if a.no_modifier:
+        modifier_on = False
+    elif a.modifier is not None:
+        modifier_on = a.modifier
+    elif "modifier" in tr:
+        modifier_on = bool(tr["modifier"])
+    elif resumed_modifier is not None:
+        modifier_on = bool(resumed_modifier)     # --resume without --modifier keeps the run's easing
+    else:
+        modifier_on = False
     def modifier_share(at_step: int) -> float:
         """40% of runs eased up to 30M, linear to 20% at 100M, then constant. Evaluations pass 0."""
         if not modifier_on:
@@ -260,6 +279,9 @@ def main():
         ck = torch.load(out / "train_state.pt", map_location=device, weights_only=True)
         agent.load_state_dict(ck["agent"])
         opt.load_state_dict(ck["opt"])
+        if opt_w is not None and ck.get("opt_w") is not None:
+            opt_w.load_state_dict(ck["opt_w"])
+        resumed_modifier = ck.get("modifier")
         step, resets = ck["step"], ck.get("resets", 0) + 1
         if asc is None and "ascension" in ck:     # resume keeps the run's ascension unless --ascension says otherwise
             asc = int(ck["ascension"])
@@ -301,8 +323,9 @@ def main():
     try:
         while step < a.steps:
             agent.eval()
+            used_share = modifier_share(step)       # the share this rollout starts new runs with
             if modifier_on:
-                env.set_modifier_share(modifier_share(step))
+                env.set_modifier_share(used_share)
             t0 = time.perf_counter()
             v_last, forks, eps, shared, by = collect(env, tree, agent, ro, amp, device, check=a.smoke,
                                                      compact=a.compact, ooc=ooc_rules,
@@ -338,7 +361,7 @@ def main():
                    "cohort": (ro.coh >= 0).float().mean().item(), "micro": micro,
                    "tokens": m[5], "micro_min": int(m[6]),       # what the micro-batches held (a late run's grow heavy)
                    "graphs": graphs.captures if graphs else 0,
-                   "modifier_share": modifier_share(step),
+                   "modifier_share": used_share,
                    "pg": m[0], "vl": m[1], "ent": m[2], "kl": m[3], "clipfrac": m[4]}
             if opt_w is not None:
                 row["w_n"] = int(ro.w_mask.sum())
@@ -379,7 +402,8 @@ def main():
                               f"  long {e['long_fights']:.2f}", flush=True)
                 next_eval += a.eval_every
             if step >= next_save:
-                save(out, agent, opt, step, resets, cfg, tr, asc, milestone=step % a.milestone_every == 0)
+                save(out, agent, opt, step, resets, cfg, tr, asc, milestone=step % a.milestone_every == 0,
+                     opt_w=opt_w, modifier=modifier_on)
                 stats.save(out / "stats.json")
                 next_save += a.save_every
             if (out / "STOP").is_file():     # how to stop a run between two iterations with everything saved: a background
@@ -390,9 +414,9 @@ def main():
                 print("time limit reached", flush=True)
                 break
     except BaseException:
-        save(out, agent, opt, step, resets, cfg, tr, asc)
+        save(out, agent, opt, step, resets, cfg, tr, asc, opt_w=opt_w, modifier=modifier_on)
         raise
-    save(out, agent, opt, step, resets, cfg, tr, asc, milestone=True)
+    save(out, agent, opt, step, resets, cfg, tr, asc, milestone=True, opt_w=opt_w, modifier=modifier_on)
     stats.save(out / "stats.json")
     archive.close()
     print(f"trained {step:,} steps; evaluation (greedy) of the final policy:", flush=True)

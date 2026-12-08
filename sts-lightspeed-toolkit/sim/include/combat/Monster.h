@@ -130,6 +130,10 @@ namespace sts {
 
         void heal(BattleContext &bc, int amount);       // scaled by the run's training modifier
         void addBlock(BattleContext &bc, int amount);   // scaled by the run's training modifier
+        // Raw variants for values that already carry the modifier (a heal from a scaled attack, the block of SMASH):
+        // scaling them again would compound it to 25/36.
+        void healRaw(int amount);
+        void addBlockRaw(int amount);
         void scaleHpForModifier(const BattleContext &bc);  // after a spawn or a fixed max-HP reset
         void die(BattleContext &bc);
         void suicideAction(BattleContext &bc);

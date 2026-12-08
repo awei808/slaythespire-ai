@@ -607,6 +607,8 @@ def main(argv=None) -> int:
     if a.run is None or a.out is None:
         ap.error("run and --out are required (or --test N)")
     run = json.loads(a.run.read_text(encoding="utf-8"))
+    if int(run.get("modifier", 0)) != 0:
+        raise SystemExit("this is an eased (modifier=1) run: the real game is vanilla, so it cannot be played back")
     res = convert(run, check_module=not a.no_module_check)
     a.out.parent.mkdir(parents=True, exist_ok=True)
     a.out.write_text(json.dumps(res) + "\n", encoding="utf-8")

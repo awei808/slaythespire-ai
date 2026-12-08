@@ -29,8 +29,9 @@ class StsVecEnv:
       random uncommons of the class in the deck, plus random class cards up to start_max in all (``start_cards`` in the run; the archive does not keep such runs).
     - thin_share: training option, not the real game. A further share of runs starts with two Strikes and two Defends
       removed (``start_thin`` in the run; the archive does not keep them either).
-    - modifier_share: training option, not the real game. That share of runs gets ``modifier=1``: every enemy attack,
-      max/current HP, block gain, healing and summon is scaled by 5/6. Sampled from the run seed; evaluation uses 0.
+    - modifier_share: training option, not the real game. That share of runs gets ``modifier=1``: enemy attacks,
+      max/current HP, block gain, healing and summons are scaled by 5/6. Sampled from the run seed; evaluation uses 0.
+      The archive does not keep these runs either, so an eased win is never reported as a real win.
     - characters: "ironclad" (default), one name for every slot, or a list of n names (any mix). A slot
       keeps its character across its resets; ``self.characters`` / the observation's class block say which.
     """
@@ -126,7 +127,10 @@ class StsVecEnv:
                 self._len[i] = 0
                 if self.stats is not None:
                     self.stats.add(ep)
-                if self.archive is not None and "start_cards" not in ep and "start_thin" not in ep:   # not real games: nothing to play back
+                # Not a real game: extra/thin starter deck or an eased (modifier) run. Keep it out of the archive so a
+                # win under easing can never be reported as a real win; the episode dict still has its summary.
+                if (self.archive is not None and "start_cards" not in ep and "start_thin" not in ep
+                        and int(ep.get("modifier", 0)) == 0):
                     self.archive.add(ep)
             self.total_episodes += len(episodes)
         info = {"mask": self._out(v.mask), "final_obs": self._out(v.final_obs), "episodes": episodes}

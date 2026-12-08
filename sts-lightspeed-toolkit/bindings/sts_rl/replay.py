@@ -90,6 +90,8 @@ def main(argv=None):
                "actions": [int(x) for x in a.actions.split(",") if x]}
     else:
         ap.error("give a run file, or --seed and --actions")
+    if a.game and int(run.get("modifier", 0)) != 0:
+        ap.error("--game cannot play an eased run: the real game is vanilla (modifier=0). Use --log to check it in the sim")
     ep = resimulate(run, log=print if a.log else None, show=a.render)
     print(summary(ep))
     diff = check(run, ep)

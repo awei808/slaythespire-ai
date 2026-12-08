@@ -290,18 +290,26 @@ bool Monster::isAttacking() const {
     }
 }
 
-void Monster::heal(BattleContext &bc, int amount) {
+void Monster::healRaw(int amount) {
 #ifdef sts_asserts
     if (amount < 0) {
         assert (false);
     }
 #endif
 
-    curHp = std::min(maxHp, curHp + scaledStat(amount, bc));
+    curHp = std::min(maxHp, curHp + amount);
+}
+
+void Monster::heal(BattleContext &bc, int amount) {
+    healRaw(scaledStat(amount, bc));
+}
+
+void Monster::addBlockRaw(int amount) {
+    block += amount;
 }
 
 void Monster::addBlock(BattleContext &bc, int amount) {
-    block += scaledStat(amount, bc);
+    addBlockRaw(scaledStat(amount, bc));
 }
 
 void Monster::die(BattleContext &bc) {
@@ -682,6 +690,13 @@ int Monster::calculateAttackDamageToPlayer(const BattleContext &bc, int baseDama
     if (p.stance == Stance::WRATH) {
         damage *= 2;
     }
+    const bool surrounded = p.hasStatus<PS::SURROUNDED>()
+            && !(p.lastTargetedMonster == idx || bc.monsters.arr[p.lastTargetedMonster].isDeadOrEscaped());
+    if (bc.modifier == 1 && surrounded) {
+        // Same order as the intent (calculateDamageToPlayer): Surrounded first, then the modifier. Vanilla keeps its
+        // old order below, so this branch changes no existing run.
+        damage = static_cast<float>(static_cast<int>(damage * 1.5f));
+    }
     if (bc.modifier == 1) {   // before Intangible: an intangible hit still deals its 1
         damage *= 5.0f / 6.0f;
     }
@@ -689,11 +704,8 @@ int Monster::calculateAttackDamageToPlayer(const BattleContext &bc, int baseDama
         damage = std::min(damage, static_cast<float>(1));
     }
     int out = std::max(static_cast<int>(std::floor(damage)), 0);
-    if (p.hasStatus<PS::SURROUNDED>()) {
-        const bool facingSelf = p.lastTargetedMonster == idx || bc.monsters.arr[p.lastTargetedMonster].isDeadOrEscaped();
-        if (!facingSelf) {
-            out = static_cast<int>(static_cast<float>(out) * 1.5f);
-        }
+    if (bc.modifier != 1 && surrounded) {
+        out = static_cast<int>(static_cast<float>(out) * 1.5f);
     }
     return out;
 }

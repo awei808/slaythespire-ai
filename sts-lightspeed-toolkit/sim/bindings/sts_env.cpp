@@ -233,7 +233,8 @@ struct VecEnv {
     VecEnv(int n, int asc, int threads, std::int64_t maxSteps, bool finalAct, bool record, const py::object &characters,
            double startShare, int startMax, double thinShare, double modifierShare)
         : n(n), asc(asc), threads(threads), maxSteps(maxSteps), finalAct(finalAct), record(record),
-          startShare(startShare), startMax(startMax), thinShare(thinShare), modifierShare(modifierShare),
+          startShare(startShare), startMax(startMax), thinShare(thinShare),
+          modifierShare(std::max(0.0, std::min(1.0, modifierShare))),
           chars(n, CharacterClass::IRONCLAD), envs(n), nextSeed(n), finished(n), obs({n, OBS_SIZE}),
           finalObs({n, OBS_SIZE}), mask({n, N_ACTIONS}), terminated(shape1(n)), truncated(shape1(n)), won(shape1(n)),
           floor(shape1(n)), seed(shape1(n)), character(shape1(n)), scenario(shape1(n)), scenarioId(n, -1) {

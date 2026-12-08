@@ -26,11 +26,11 @@ def states(limit):
     obs, masks = [], []
     for p in sorted((ROOT / "runs").glob("*/runs/*.json")):
         run = json.loads(p.read_text())
-        if run.get("start_cards") or run.get("start_thin"):
+        if run.get("start_cards") or run.get("start_thin") or int(run.get("modifier", 0)) != 0:
             continue
         e = native.Env()
         e.reset(int(run["seed"]), int(run.get("ascension", 0)), bool(run.get("final_act", True)),
-                run.get("character", "IRONCLAD"), [], False)
+                run.get("character", "IRONCLAD"), [], False, int(run.get("modifier", 0)))
         for a in run["actions"]:
             obs.append(e.observe())
             masks.append(e.mask())

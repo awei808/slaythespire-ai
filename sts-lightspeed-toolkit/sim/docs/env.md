@@ -54,10 +54,11 @@ logger.log(stats.to_scalars())                  # win_rate, floor_mean, death_fl
 - `StsVecEnv(..., start_share=0.5, start_max=6)`: training option, not the real game (off by default). That share of runs starts with one random rare and two random uncommons of the class in the deck, plus random class cards up to `start_max` in all, chosen from the seed without using the game's RNG. The run records `start_cards`, `sts_rl.replay` reproduces it, and the archive does not keep it, since it cannot be played back.
 - `StsVecEnv(..., thin_share=0.12)`: training option, not the real game (off by default). A further share of runs, apart from `start_share`, starts with two Strikes and two Defends removed. The run records `start_thin`, `sts_rl.replay` reproduces it, and the archive does not keep it.
 - `StsVecEnv(..., modifier_share=0.4)`: training option, not the real game (off by default). That share of runs gets
-  `modifier=1`, scaling every enemy attack, max/current HP, block gain, healing and independently spawned summon by
-  5/6 (slime splits inherit the already-scaled parent HP and are not scaled twice). `set_modifier_share(p)` changes it
-  for new runs only. The flag is sampled from the run seed, recorded in the episode as `modifier`, copied by `fork`,
-  and replayed by `sts_rl.replay`; evaluation uses 0.
+  `modifier=1`, scaling enemy attacks, max/current HP, block gain, healing and independently spawned summons by 5/6.
+  Derived values scale once: a slime split inherits the already-scaled parent HP, a heal from a scaled attack and the
+  SMASH block use the raw path. `set_modifier_share(p)` changes it for new runs only. The flag is sampled from the run
+  seed, recorded in the episode as `modifier`, copied by `fork`, and replayed by `sts_rl.replay`; evaluation uses 0.
+  The archive does not keep modifier runs, and `--game` refuses them (the real game is vanilla).
 - `StsVecEnv(..., characters="ironclad")`: gymnasium-style vector API over `VecEnv`. Rewards come from
   `RewardConfig` (observation deltas: win, act 4, Heart, per key, loss, per floor, per act, per fight won (`combat`,
   `elite`, `boss`: the battle flag goes 1 -> 0 with the player alive; the room column picks the weight), hp, max hp,
