@@ -394,7 +394,17 @@ python examples/silent_a20/train.py \
   - 结论：这 +0.4–0.55 层来自**继续训练**（主要是 act1 +0.6–0.9），不是 P2-lite 的分层 HP 权重；P2-lite 在 1M 预算下没有可检测增益，**不采用**。baseline 200 局 17.32 与 1k 18.66 的差异说明 200 局监控只能看趋势。
   - 收尾：layered 的最终 200 局训练内评估进程在打印阶段消失（checkpoint 已存），因此 1k 统一用保存的 `weights.pt` 评；训练本身正常到 51,118,080 步。产物已回收到 `runs/amd_p2_2026-12-08/`（两组 `weights.pt`/`train_state.pt`、三份 1k `eval_seeds.jsonl`、`base.log`/`layered.log`/`p2_run.log`），本地包 `pack/p2_amd.tar.gz`。
 
+### 1.21 P1 热启动：60M → +1M（2026-12-08）
+
+- **转换器**：`tools/p1_warmstart.py` 把 pre-P1 的 `train_state.pt` 转成 P1 格式：`norm.mean` 补 0、`norm.var` 补 1（1761→1961），`play.score[0]` 从 256×256 扩到 256×260 且新 4 列置零，对应 Adam 的 `exp_avg`/`exp_avg_sq` 同步补零；其余参数原样。转换后的策略在 256 个存档状态上与 60M 原策略 logp 差 **2.9e-6**、value 差 **3.6e-7**，所以热启动起点就是 60M 本身。
+- **AMD 运行**：`--resume` 60,030,976 → **61,079,552**（+1.05M），`lr 1e-4`、`--no-graphs --micro 4096 --token-budget 393216`；为和 P2 baseline 同路径没有开 `--compact`，dense 131 token/样本：**1,720 步/秒、update 66.8s、峰值 21.79 GB**（P2 的 75 token 是 2,888 步/秒、38.5s、12.65 GB；长训应改回 `--compact`）。
+- **训练内 200 局**：60.6M A20 sampled **17.03** / greedy **17.53**；61.1M 最终 greedy **17.4**，0 胜；A0 31.4（1/200 胜）。与 60M 的 17.48/17.32 在 200 局噪声内。
+- **1,000 局 greedy 配对（同机同代码，777 池）**：P1-init（60M 原策略）**18.40**，与旧 60M 的 777 结果完全一致；P1-1M **18.61**，差 **+0.21（95% CI [−0.21, +0.62]，符号 p=0.40）**；act1 **+0.31（p=0.31）**、act2 **+0.03**；0 胜。死因 Slime Boss 115 vs 115、Hexaghost 93→81、Lagavulin 83→85、Guardian 55→63、Sentries 55→58，基本没动。
+- **结论**：1M 的 P1 增益不显著，且 +0.21 落在“继续训练 1M 本身”的量级里（P2 baseline 从 50M +1M 是 +0.40）；**目前没有证据表明这 4 个 action facts 在 1M 预算下超过单纯多训**。要到 3–5M 才能判断它是否随步数显现；若不显著，应优先考虑更完整的 per-action 特征（多段攻击的 hits/总伤害、X 费、抽牌/加费/上毒/易伤等）而不是继续堆步数。
+- **产物**：`runs/p1_60m_2026-12-08/`（`p1_60m_weights.pt`、`p1_60m_state.pt`、两份 1k `eval_seeds.jsonl`、`p1_60m.log`）；打包树 `pack/p1_amd.tar.gz`。
+
 ## 2. 当前状态
+- **P1 热启动（2026-12-08）**：60M pre-P1 权重已用 `tools/p1_warmstart.py` 转成 P1（新列/Adam 补零，起点与 60M 等价），AMD +1M 到 61,079,552；1k greedy P1-init **18.40**、P1-1M **18.61**，差 +0.21（CI −0.21..+0.62，p=0.40），act1 +0.31，0 胜；1M 内没有超过“继续训练”的证据。详见 1.21。
 - **P1 与 AMD P2-lite（2026-12-08）**：P1 引擎 per-action 特征已提交（`1328548`：OBS 1961/v4、10×5×4 块、PlayHead +4 零初始化），旧 checkpoint 不兼容、尚未长训；同时修了 compact 路径的 relic/choice 截断和 CUDA 图共享池导致的 NaN。AMD 新实例上从 50M 续训 1M 的 A/B：50M 1k 18.26、baseline 18.66、P2-lite 18.81，**P2-lite 相对 baseline 仅 +0.14（CI −0.27..+0.55，p=0.57）无增益**，两者都 0 胜；+0.4–0.55 层来自继续训练（act1 为主）。详见 1.20。
 
 - **P0/P1 评估协议（2026-12-07）**：固定种子逐局评估已落地（`reset_seeds`、`eval.py`、`paired_eval.py`）。1,000 配对 A20 greedy：3M **16.25** vs 6M **16.03**（+0.22，CI −0.19..+0.61，p=0.53）；六 checkpoint 概率集成 greedy **16.10** vs 6M **+0.07**（CI −0.28..+0.41，p=0.89）、vs 3M **−0.15**（p=0.28）；sampled **15.43** vs 6M **−0.06**、vs 3M **−0.18**。**集成未过严格 gate，P3 蒸馏跳过**；confirmation pool 10777 未启用。详见 1.19。
