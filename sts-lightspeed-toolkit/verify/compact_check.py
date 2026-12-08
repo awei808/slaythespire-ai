@@ -20,6 +20,7 @@ sys.path.insert(0, str(ROOT / "examples" / "silent_a20"))
 from sts_rl import N_ACTIONS, native  # noqa: E402
 
 from agent import EmbedAgent, no_unpick, token_keep  # noqa: E402
+from graphs import GraphedPolicy  # noqa: E402
 
 
 def states(limit):
@@ -55,7 +56,8 @@ def main():
             d, v = agent.dist_value(o, m, keep=keep)
         return d.logits[m].float(), v.float()
 
-    print(f"{len(obs):,} states from the archived runs; tokens the dense path computes per state: 75")
+    dense_tokens = 7 + sum(GraphedPolicy.MAX_KEEP)
+    print(f"{len(obs):,} states from the archived runs; tokens the dense path computes per state: {dense_tokens}")
     ok = True
     exact = 0.0
     for mode in ("eval", "train"):
