@@ -23,7 +23,7 @@ def batch_key(ro):
         off, _, w = L[name]
         return (o[..., off:off + rows * w].reshape(*o.shape[:2], rows, w)[..., 0] > 0).sum(-1)
 
-    relics, choices = filled("relics", 32), filled("choices", 16)
+    relics, choices = filled("relics", L["relics"][1]), filled("choices", L["choices"][1])
     tokens = FIXED_TOKENS + relics + filled("hand", 10) + filled("monsters", 5) + choices + (o[..., 17:22] > 0).sum(-1)
     dev = ro.rew.device
     return (torch.as_tensor((o[..., 7] > 0) * 1000 + relics * 10 + choices, dtype=torch.int64, device=dev).reshape(-1),

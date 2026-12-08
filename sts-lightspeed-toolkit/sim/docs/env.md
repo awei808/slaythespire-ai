@@ -144,7 +144,7 @@ Selections that take several clicks in the game are env state, not sim state: ma
 Meditate discard pile) collect picks (picking again un-picks; at most 10) until confirm, then apply them in pick order; Match and Keep takes one card per step, shows
 the first card face up, then flips the pair.
 
-## Observation (1,761 floats, `OBS_VERSION` 3)
+## Observation (1,961 floats, `OBS_VERSION` 4)
 
 Ids are raw enum values + 1 (0 = empty). Offsets are constants in `Env.h` (`OBS_*`).
 
@@ -160,6 +160,7 @@ Ids are raw enum values + 1 (0 = empty). Offsets are constants in `Env.h` (`OBS_
 | hand (10 x 6) | card id, upgraded, cost this turn, playable, needs target, picked |
 | draw / discard / exhaust (64 x 2 each) | draw pile **sorted** by (id, upgraded); discard and exhaust in pile order |
 | class (64) | v2: [0] character + 1 (also out of combat), [1] stance (NEUTRAL, CALM, WRATH, DIVINITY), [2] orb slots, [3..32] 10 orbs x (type + 1 with 1 = empty slot, passive, evoke) in slot order (`ORB_NAMES`; only the first [2] slots are filled), [33..42] retain flag per hand card, [43] Well-Laid Plans retain amount, [44..55] the first 4 Nightmare copies due next turn (4 x: card id + 1, upgraded, count; the sim keeps any number), [56..61] Defect: Storm, Heatsinks, Machine Learning, Self Repair amounts, Lightning and Frost orbs channeled this combat (Thunder Strike, Blizzard), [62..63] Watcher: Mental Fortress, Rushdown amounts (Mantra, Devotion, Battle Hymn, Foresight, Like Water, Establishment, Deva Form, Fasting, Master Reality, Wave of the Hand, Omega, Blasphemy are PlayerStatus columns in the player block) |
+| action (10 x 5 x 4) | v4: engine-computed consequences of playing hand slot `h` on monster slot `t`, valid only where action `5*h + t` is valid: pre-block damage (`BattleContext::calculateCardDamage`, 0 for non-attacks), lethal flag (damage >= target hp + block), block gained (`calculateCardBlock` on the card's printed block), and energy left after `costForTurn`. Appended after `class`, so every older block keeps its offset. |
 
 Hidden and kept out: RNG streams, draw pile order, upcoming encounters / events / relic, card and potion pools, the
 A20 second boss before it shows, chest gold before opening, face-down Match and Keep cards the player has not flipped,

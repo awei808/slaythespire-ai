@@ -1,3 +1,3 @@
 # 合并进根仓库时的模拟器核心版本：上游 f456349 + 本地 Neow 修复 / VecEnv.fork / PIC 等修改。
 # 改动 sim/src、sim/include 或 sim/bindings/sts_env.cpp 后，必须同步更新最后一行并重编译。
-f456349+combat-scenario
+f456349+combat-scenario+action-facts

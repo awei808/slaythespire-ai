@@ -402,7 +402,11 @@ PYBIND11_MODULE(sts_env, m) {
     layout["discard"] = py::make_tuple(OBS_DISCARD, MAX_PILE, CARD_W);
     layout["exhaust"] = py::make_tuple(OBS_EXHAUST, MAX_PILE, CARD_W);
     layout["class"] = py::make_tuple(OBS_CLASS, 1, N_CLASS);   // v2: character, stance, orbs, retains
+    layout["action"] = py::make_tuple(OBS_ACTION, ACTION_ROWS, ACTION_TARGETS * ACTION_W);   // v4: per play action
     m.attr("OBS_LAYOUT") = layout;
+    m.attr("ACTION_ROWS") = ACTION_ROWS;
+    m.attr("ACTION_TARGETS") = ACTION_TARGETS;
+    m.attr("ACTION_W") = ACTION_W;
     m.attr("MONSTER_BASE") = MONSTER_BASE;
     m.attr("N_PLAYER_BASE") = N_PLAYER_BASE;
     m.attr("CLASS_ORBS") = CLASS_ORBS;

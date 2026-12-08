@@ -134,11 +134,14 @@ def token_keep(o):
         off, _, width = L[name]
         return o[:, off:off + rows * width].reshape(-1, rows, width)[..., 0]
 
-    return (need(ids("relics", 32)), need(ids("hand", 10)), need(ids("monsters", 5)), need(ids("choices", 16)),
-            need(o[:, G_POTIONS:G_POTIONS + N_POTION_SLOTS]))
+    # Every slot of the block is counted: a screen can fill more than 16 choices (card selects of a whole deck), and
+    # the old cap of 16 silently dropped the tail in the static path while the eager path read it.
+    return (need(ids("relics", L["relics"][1])), need(ids("hand", 10)), need(ids("monsters", 5)),
+            need(ids("choices", L["choices"][1])), need(o[:, G_POTIONS:G_POTIONS + N_POTION_SLOTS]))
 
 
-KEEP_LADDER = ((0, 4, 8, 12, 16, 20, 24, 28, 32), (0, 5, 10), (0, 5), (0, 4, 8, 12, 16), (0, 3, 5))
+KEEP_LADDER = ((0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40), (0, 5, 10), (0, 5),
+               (0, 4, 8, 12, 16, 20, 24, 32, 48, 64), (0, 3, 5))
 
 
 def quantize(keep):
@@ -424,9 +427,11 @@ class PlayHead(nn.Module):
     def __init__(self, body_size):
         super().__init__()
         self.ctx = mlp(body_size, 128)
-        self.score = nn.Sequential(nn.Linear(HAND_SET_ROW + 64 + 128, 256), nn.ReLU(), nn.Linear(256, 1))
+        self.score = nn.Sequential(nn.Linear(HAND_SET_ROW + 64 + 128 + N.ACTION_W, 256), nn.ReLU(), nn.Linear(256, 1))
         nn.init.orthogonal_(self.score[-1].weight, 0.01)
         nn.init.zeros_(self.score[-1].bias)
+        with torch.no_grad():   # action facts start neutral; the first updates learn how much to trust them
+            self.score[0].weight[:, -N.ACTION_W:] = 0
 
     def forward(self, enc, raw, z, body, mask):
         """Returns [batch, N_ACTIONS], zero outside the play actions."""
@@ -438,7 +443,10 @@ class PlayHead(nn.Module):
         card = hand.view(-1, hand.shape[-1]).index_select(0, b * hand.shape[1] + h)
         mon = mons.view(-1, mons.shape[-1]).index_select(0, b * mons.shape[1] + t)
         targeted = block(raw, "hand")[..., G_HAND_TARGET].reshape(-1).index_select(0, b * hand.shape[1] + h)
-        s = self.score(torch.cat([card, mon * targeted.unsqueeze(-1), self.ctx(body).index_select(0, b)], -1)).squeeze(-1)
+        action = block(z, "action").reshape(-1, N.ACTION_W).index_select(
+            0, (b * 10 + h) * N.ACTION_TARGETS + t)
+        s = self.score(torch.cat([card, mon * targeted.unsqueeze(-1), self.ctx(body).index_select(0, b),
+                                  action], -1)).squeeze(-1)
         out = torch.zeros(raw.shape[0] * N_ACTIONS, dtype=torch.float32, device=body.device)
         return out.index_add(0, b * N_ACTIONS + a, s.float()).view(-1, N_ACTIONS)
 
@@ -450,7 +458,8 @@ class PlayHead(nn.Module):
         mon = mons.unsqueeze(1).expand(-1, hand.shape[1], -1, -1)                    # [batch, 10, 5, 64]
         targeted = block(raw, "hand")[..., G_HAND_TARGET].unsqueeze(-1)             # [batch, 10, 1]
         ctx = self.ctx(body).unsqueeze(1).unsqueeze(1).expand(-1, hand.shape[1], N_TARGETS, -1)
-        s = self.score(torch.cat([card, mon * targeted.unsqueeze(-1), ctx], -1)).squeeze(-1)
+        action = block(z, "action").reshape(raw.shape[0], 10, N_TARGETS, N.ACTION_W)
+        s = self.score(torch.cat([card, mon * targeted.unsqueeze(-1), ctx, action], -1)).squeeze(-1)
         out = torch.zeros(raw.shape[0], N_ACTIONS, dtype=torch.float32, device=body.device)
         out[:, :ACT_POTION] = s.reshape(raw.shape[0], -1).float()
         return out
@@ -515,7 +524,7 @@ class TokenTransformer(nn.Module):
     """
 
     GROUPS = ("cls", "global", "pile", "relic", "hand", "monster", "choice", "potion", "flat")
-    MAX_RELICS, MAX_CHOICES = 32, 16
+    MAX_RELICS, MAX_CHOICES = 40, 64
 
     def __init__(self, enc, d_model=256, n_layers=4, n_heads=4, ff_mult=4, dropout=0.0):
         super().__init__()

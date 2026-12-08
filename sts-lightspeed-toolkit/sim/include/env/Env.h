@@ -48,8 +48,13 @@ namespace sts::env {
     constexpr int CLASS_ORBS = 3, CLASS_RETAIN = CLASS_ORBS + MAX_ORBS * ORB_W, CLASS_SILENT = CLASS_RETAIN + 10;
     constexpr int CLASS_DEFECT = CLASS_SILENT + 13;   // 56..61: Defect powers without a PlayerStatus entry
     constexpr int CLASS_WATCHER = CLASS_DEFECT + 6;   // 62..63: Mental Fortress, Rushdown amounts
-    constexpr int OBS_SIZE = OBS_CLASS + N_CLASS;
-    constexpr int OBS_VERSION = 3;
+    // Engine-computed per-action consequences: [hand slot][target slot] -> 4 facts, appended at the end so every
+    // older block keeps its offset. damage is calculateCardDamage (pre-block); lethal compares it with hp + block;
+    // block is calculateCardBlock on the card's text block; energy is what remains after paying costForTurn.
+    constexpr int OBS_ACTION = OBS_CLASS + N_CLASS, ACTION_ROWS = 10, ACTION_TARGETS = 5, ACTION_W = 4;
+    constexpr int N_ACTION = ACTION_ROWS * ACTION_TARGETS * ACTION_W;
+    constexpr int OBS_SIZE = OBS_ACTION + N_ACTION;
+    constexpr int OBS_VERSION = 4;
 
     // ---- Episode log (observability): what happened in the run, kept as the env steps. Not part of the observation.
 

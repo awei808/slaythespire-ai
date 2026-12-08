@@ -104,7 +104,7 @@ touch runs/silent_a0/STOP     # 它在当前 iteration 做完后存盘退出（�
 11. 评估只看 `log.jsonl` 里带 `"eval"` 的行（固定种子 `run_seed(777, i)`、真实初始卡组），A0/A20 用行里的 `asc` 区分。训练对局里有 40% 带开局加牌或精简卡组（`start_share` / `thin_share`），不是真实游戏，不能当胜率报。
 12. **显存**：这块卡的驱动默认在显存不足时借用系统内存（慢数倍且不报错）。训练器用 `--mem-cap`（默认 0.75）给进程设上限、用 `--token-budget`（默认 98,304 样本×token）按 token 数切 micro-batch，后期 20+ 遗物时显存仍约 3 GB。A0 长局在 0.75/0.8 cap 下都可能在 rollout OOM（CUDA Graphs 私有池在 micro 512/1024 时占 3.5 GB）；**A0 用 `--micro 256 --mem-cap 0.8`**，图池按 256 捕获后显存约 3.6–4.4 GB。micro 必须在进程启动时设小，OOM 自动减半不会缩小已捕获的大图。不要每轮 `torch.cuda.empty_cache()`——实测会把 rollout 从 9 s 拖到 17–25 s。改模型前向后必须重跑 `verify/compact_check.py` 与 `verify/static_check.py`。
 13. 后台训练进程收不到 Ctrl+C（实测），停它只认 `--out` 目录里的 `STOP` 文件。
-14. **`--compact` 默认走 CUDA Graphs**（`graphs.py`：每种（批大小, token 布局）一张图，共用显存池，上限 12 张）。静态路径里不能出现 CPU 列表索引（会同步拷到设备，捕获直接失败）、`.item()`、数据相关的形状；`RunningNorm.update` 必须原地更新（图持有缓冲区地址）。图路径与逐算子路径逐位等价，见 `verify/static_check.py`。micro 用 1024；2048 会溢出到系统内存反而变慢。
+14. **`--compact` 默认走 CUDA Graphs**（`graphs.py`：每种（批大小, token 布局）一张图，**每张图私有显存池**，上限 12 张）。图池不能跨图共用：按需捕获、乱序回放时共享池会破坏旧图的激活，反向直接出 NaN（2026-12-08 加 P1 per-action 特征后暴露）。静态路径里不能出现 CPU 列表索引（会同步拷到设备，捕获直接失败）、`.item()`、数据相关的形状；`RunningNorm.update` 必须原地更新（图持有缓冲区地址）。图路径与逐算子路径逐位等价，见 `verify/static_check.py`。micro 用 1024；2048 会溢出到系统内存反而变慢。
 
 ## 已知结论（别重复踩）
 

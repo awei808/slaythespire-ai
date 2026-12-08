@@ -7,6 +7,7 @@
 #include <iterator>
 #include <random>
 
+#include "constants/CardFacts.h"
 #include "constants/MonsterIntents.h"
 #include "sim/search/Action.h"
 
@@ -1044,6 +1045,27 @@ void Env::observe(float *out) const {
         q[3] = playable ? 1.0f : 0.0f;
         q[4] = ci.requiresTarget() ? 1.0f : 0.0f;
         q[5] = std::find(multiSel.begin(), multiSel.end(), h) != multiSel.end() ? 1.0f : 0.0f;
+    }
+
+    // ---- per-action consequences (hand slot x target slot): damage, lethal, block, energy left
+    float *af = out + OBS_ACTION;
+    for (int h = 0; h < ACTION_ROWS; ++h) {
+        for (int t = 0; t < ACTION_TARGETS; ++t) {
+            if (!valid[ACT_PLAY + ACTION_TARGETS * h + t]) continue;
+            float *q = af + ACTION_W * (ACTION_TARGETS * h + t);
+            const auto &ci = bc.cards.hand[h];
+            const bool targetOk = t < bc.monsters.monsterCount && bc.monsters.arr[t].isTargetable();
+            const auto &m = bc.monsters.arr[t];
+            const int base = getBaseDamage(ci.id, ci.upgraded);
+            int damage = 0;
+            if (targetOk && ci.getType() == CardType::ATTACK && base > 0)
+                damage = bc.calculateCardDamage(ci, t, base);
+            q[0] = static_cast<float>(damage);
+            q[1] = targetOk && damage > 0 && damage >= m.curHp + m.block ? 1.0f : 0.0f;
+            const int baseBlock = cardFacts[ci.upgraded ? 1 : 0][static_cast<int>(ci.id)][3];
+            q[2] = baseBlock > 0 ? static_cast<float>(bc.calculateCardBlock(baseBlock)) : 0.0f;
+            q[3] = ci.costForTurn < 0 ? 0.0f : static_cast<float>(std::max(0, bc.player.energy - ci.costForTurn));
+        }
     }
 
     // ---- piles: the draw pile sorted (its order is hidden), discard and exhaust in pile order
