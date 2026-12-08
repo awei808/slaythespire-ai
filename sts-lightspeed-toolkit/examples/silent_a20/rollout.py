@@ -35,9 +35,10 @@ def states(v, node, device):
 
 
 @torch.no_grad()
-def collect(env, tree, agent, ro, amp, device, check=False, compact=False):
+def collect(env, tree, agent, ro, amp, device, check=False, compact=False, ooc=None):
     """Play one rollout with the current policy into ``ro`` (the observation normaliser is left as it is: the samples
     and their update have to see the same inputs). compact: leave out the empty token slots (the same output).
+    ooc: optional out-of-combat mask (campfire / card reward), applied before the forward.
     Returns the values of the last states, the number of forks, the runs that finished, the share of forward passes
     saved by slots sharing a state, and (forks, fights entered) by what the slots were doing (out of combat, normal,
     elite, boss)."""
@@ -51,6 +52,8 @@ def collect(env, tree, agent, ro, amp, device, check=False, compact=False):
         if check:
             assert (v.obs == v.obs[first][inv]).all(), "slots sharing a node id do not share a state"
         m = no_unpick(o, m)
+        if ooc is not None:
+            ooc.apply(o, m)
         with autocast(device, amp):
             dist, val = agent.dist_value(o, m, keep=token_keep(v.obs[first]) if compact else None)
         logp_u, v_u = dist.logits, val.float()

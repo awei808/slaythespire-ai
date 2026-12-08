@@ -19,6 +19,7 @@ sys.path.insert(0, str(HERE))
 from sts_rl import RewardConfig, RunArchive, RunStats, StsVecEnv  # noqa: E402
 
 from agent import EmbedAgent, no_unpick  # noqa: E402
+from ooc import CardPrior, OOC  # noqa: E402
 
 
 def main():
@@ -31,6 +32,11 @@ def main():
     ap.add_argument("--ascension", type=int, default=None, help="override the ascension saved in weights.pt / config.json")
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     ap.add_argument("--amp", action="store_true", default=True)
+    ap.add_argument("--ooc", action="store_true", help="use the out-of-combat rules the run was trained with")
+    ap.add_argument("--ooc-hp", type=float, default=0.5, help="campfire: mask REST when hp/max_hp >= this")
+    ap.add_argument("--ooc-top", type=int, default=1, choices=(1, 2, 3), help="card reward: keep this many BC top cards")
+    ap.add_argument("--ooc-bc", default=str(HERE.parents[1] / "runs" / "human_bc" / "card.pt"))
+    ap.add_argument("--ooc-no-cards", action="store_true", help="--ooc: campfire rule only, no BC card prior")
     a = ap.parse_args()
 
     torch.manual_seed(a.seed)
@@ -45,6 +51,10 @@ def main():
     if not 0 <= asc <= 20:
         ap.error("--ascension must be 0 to 20")
     agent.eval()
+    ooc_rules = None
+    if a.ooc:
+        prior = None if a.ooc_no_cards else CardPrior(a.ooc_bc, a.device, top=a.ooc_top)
+        ooc_rules = OOC(hp_threshold=a.ooc_hp, card_prior=prior)
 
     stats = RunStats()
     archive = RunArchive(a.out, keep_top=20, meta={"model": f"silent_a{asc}", "ascension": asc, "seed": a.seed})
@@ -55,6 +65,8 @@ def main():
     while stats.runs < a.runs:
         o = torch.as_tensor(np.asarray(obs), dtype=torch.float32, device=a.device)
         m = no_unpick(o, torch.as_tensor(np.asarray(info["mask"]), dtype=torch.bool, device=a.device))
+        if ooc_rules is not None:
+            ooc_rules.apply(o, m)
         with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16, enabled=(a.amp and a.device == "cuda")):
             act = agent.dist_value(o, m)[0].sample().cpu().numpy()
         obs, _, _, _, info = env.step(act)

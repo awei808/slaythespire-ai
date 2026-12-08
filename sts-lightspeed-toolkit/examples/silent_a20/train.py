@@ -39,6 +39,7 @@ from sts_rl import RewardConfig, RunArchive, RunStats, StsVecEnv  # noqa: E402
 
 from agent import EmbedAgent, no_unpick, token_keep  # noqa: E402
 from graphs import GraphedPolicy  # noqa: E402
+from ooc import CardPrior, OOC  # noqa: E402
 from ppo import selftest, update  # noqa: E402
 from rollout import Rollout, autocast, collect, returns  # noqa: E402
 from tree import Tree  # noqa: E402
@@ -48,13 +49,15 @@ REAL = lambda e: "start_cards" not in e and "start_thin" not in e  # noqa: E731 
 
 
 @torch.no_grad()
-def evaluate(agent, env, runs, sample, amp, device, compact=False):
+def evaluate(agent, env, runs, sample, amp, device, compact=False, ooc=None):
     """``runs`` runs of the real game from fixed seeds. sample: play as in training; else take the likeliest action."""
     obs, info = env.reset(seed=EVAL_SEED)
     eps = []
     while len(eps) < runs:
         o = torch.as_tensor(np.asarray(obs), device=device)
         m = no_unpick(o, torch.as_tensor(np.asarray(info["mask"]), dtype=torch.bool, device=device))
+        if ooc is not None:
+            ooc.apply(o, m)
         with autocast(device, amp):
             dist, _ = agent.dist_value(o, m, keep=token_keep(obs) if compact else None)
         act = dist.sample() if sample else dist.logits.argmax(-1)
@@ -69,10 +72,20 @@ def ep_scalars(eps):
     act = np.array([e["act"] for e in eps])
     won = np.array([e["won"] for e in eps], bool)
     offers = [o["picked"] is not None for e in eps for o in e["card_offers"]]
+    turns = [int(f.get("turns") or 0) for e in eps for f in e.get("path", ()) if f.get("fought")]
+    long_fights = [sum(1 for f in e.get("path", ()) if f.get("fought") and int(f.get("turns") or 0) >= 30)
+                   for e in eps]
     return {"floor": float(floor.mean()), "floor_sd": float(floor.std()), "floor_max": int(floor.max()),
             "act": float(act.mean()), "win": float((won | (act == 4)).mean()), "heart": float((won & (act == 4)).mean()),
             "return": float(np.mean([e["return"] for e in eps])), "length": float(np.mean([e["length"] for e in eps])),
-            "picked": float(np.sum(offers) / len(eps)), "skip": float(1 - np.mean(offers)) if offers else 0.0}
+            "truncated": float(np.mean([bool(e.get("truncated", False)) for e in eps])),
+            "turns_mean": float(np.mean(turns)) if turns else 0.0,
+            "turns_max": int(max(turns)) if turns else 0,
+            "long_fights": float(np.mean(long_fights)) if long_fights else 0.0,
+            "picked": float(np.sum(offers) / len(eps)), "skip": float(1 - np.mean(offers)) if offers else 0.0,
+            "upgrades": float(np.mean([len(e.get("upgrades", [])) for e in eps])),
+            "removed": float(np.mean([len(e.get("cards_removed", [])) for e in eps])),
+            "deck": float(np.mean([len(e.get("deck", [])) for e in eps]))}
 
 
 def save(out, agent, opt, step, resets, cfg, tr, asc, milestone=False):
@@ -144,6 +157,13 @@ def main():
                     "optimizer and step count; for the A0 -> A20 switch in a new --out)")
     ap.add_argument("--smoke", action="store_true", help="a short run on small sizes, with the state-sharing check on")
     ap.add_argument("--selftest", action="store_true", help="check the pieces and exit")
+    ap.add_argument("--ooc", action="store_true", help="out-of-combat rules: force SMITH at healthy campfires and "
+                    "keep only the human BC top card(s) on a card reward")
+    ap.add_argument("--ooc-hp", type=float, default=0.5, help="campfire: mask REST when hp/max_hp >= this and SMITH is valid")
+    ap.add_argument("--ooc-top", type=int, default=1, choices=(1, 2, 3), help="card reward: keep this many BC top cards")
+    ap.add_argument("--ooc-bc", default=str(HERE.parents[1] / "runs" / "human_bc" / "card.pt"),
+                    help="human BC card checkpoint used by --ooc")
+    ap.add_argument("--ooc-no-cards", action="store_true", help="--ooc: campfire rule only, no BC card prior")
     for key, kind in (("n-envs", int), ("rollout", int), ("epochs", int), ("minibatch", int), ("lr", float), ("gamma", float),
                       ("lam", float), ("clip", float), ("ent", float), ("vf", float)):
         ap.add_argument("--" + key, type=kind, default=None, help="overrides config.json")
@@ -158,6 +178,13 @@ def main():
     torch.distributions.Distribution.set_default_validate_args(False)
     device = torch.device(a.device)
     amp = not a.no_amp
+    ooc_rules = None
+    if a.ooc:
+        prior = None if a.ooc_no_cards else CardPrior(a.ooc_bc, device, top=a.ooc_top)
+        ooc_rules = OOC(hp_threshold=a.ooc_hp, card_prior=prior)
+        print(f"out-of-combat rules: campfire SMITH at HP >= {a.ooc_hp:.0%}, "
+              f"card BC {'off' if prior is None else 'top' + str(a.ooc_top)}"
+              + ("" if prior is None else f" ({a.ooc_bc})"), flush=True)
     if device.type == "cuda" and 0 < a.mem_cap < 1:
         try:
             torch.cuda.set_per_process_memory_fraction(a.mem_cap, torch.cuda.current_device())
@@ -235,7 +262,8 @@ def main():
         while step < a.steps:
             agent.eval()
             t0 = time.perf_counter()
-            v_last, forks, eps, shared, by = collect(env, tree, agent, ro, amp, device, check=a.smoke, compact=a.compact)
+            v_last, forks, eps, shared, by = collect(env, tree, agent, ro, amp, device, check=a.smoke,
+                                                     compact=a.compact, ooc=ooc_rules)
             adv, vt, cmp = returns(ro, v_last, a.tree_k, tr["gamma"], tr["lam"], a.sib_prior)
             if device.type == "cuda":
                 torch.cuda.synchronize()
@@ -287,12 +315,15 @@ def main():
                 agent.eval()
                 for ea, eval_env in eval_envs:
                     for mode, sample in (("sampled", True), ("greedy", False)):
-                        e = ep_scalars(evaluate(agent, eval_env, eval_runs, sample, amp, device, compact=a.compact))
+                        e = ep_scalars(evaluate(agent, eval_env, eval_runs, sample, amp, device,
+                                                compact=a.compact, ooc=ooc_rules))
                         log({"step": step, "eval": mode, "asc": ea, **e})
                         print(f"{step / 1e6:8.1f}M  A{ea} eval {mode:8s} floor {e['floor']:5.2f} +-{e['floor_sd']:4.1f} "
                               f"(max {e['floor_max']:2d})  win {e['win']:5.1%}  heart {e['heart']:5.1%}  act {e['act']:.2f}"
                               f"  return {e['return']:.2f}  len {e['length']:.0f}  picked {e['picked']:.1f}/run"
-                              f"  skip {e['skip']:.0%}", flush=True)
+                              f"  skip {e['skip']:.0%}  upg {e['upgrades']:.1f}  deck {e['deck']:.1f}"
+                              f"  trunc {e['truncated']:.1%}  turns {e['turns_mean']:.1f}/{e['turns_max']}"
+                              f"  long {e['long_fights']:.2f}", flush=True)
                 next_eval += a.eval_every
             if step >= next_save:
                 save(out, agent, opt, step, resets, cfg, tr, asc, milestone=step % a.milestone_every == 0)
@@ -314,7 +345,7 @@ def main():
     print(f"trained {step:,} steps; evaluation (greedy) of the final policy:", flush=True)
     for ea, eval_env in eval_envs:
         print(f"A{ea}: " + RunStats(evaluate(agent, eval_env, eval_runs, False, amp, device,
-                                             compact=a.compact)).summary(), flush=True)
+                                             compact=a.compact, ooc=ooc_rules)).summary(), flush=True)
 
 
 if __name__ == "__main__":
