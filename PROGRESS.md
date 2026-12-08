@@ -400,11 +400,14 @@ python examples/silent_a20/train.py \
 - **AMD 运行**：`--resume` 60,030,976 → **61,079,552**（+1.05M），`lr 1e-4`、`--no-graphs --micro 4096 --token-budget 393216`；为和 P2 baseline 同路径没有开 `--compact`，dense 131 token/样本：**1,720 步/秒、update 66.8s、峰值 21.79 GB**（P2 的 75 token 是 2,888 步/秒、38.5s、12.65 GB；长训应改回 `--compact`）。
 - **训练内 200 局**：60.6M A20 sampled **17.03** / greedy **17.53**；61.1M 最终 greedy **17.4**，0 胜；A0 31.4（1/200 胜）。与 60M 的 17.48/17.32 在 200 局噪声内。
 - **1,000 局 greedy 配对（同机同代码，777 池）**：P1-init（60M 原策略）**18.40**，与旧 60M 的 777 结果完全一致；P1-1M **18.61**，差 **+0.21（95% CI [−0.21, +0.62]，符号 p=0.40）**；act1 **+0.31（p=0.31）**、act2 **+0.03**；0 胜。死因 Slime Boss 115 vs 115、Hexaghost 93→81、Lagavulin 83→85、Guardian 55→63、Sentries 55→58，基本没动。
-- **结论**：1M 的 P1 增益不显著，且 +0.21 落在“继续训练 1M 本身”的量级里（P2 baseline 从 50M +1M 是 +0.40）；**目前没有证据表明这 4 个 action facts 在 1M 预算下超过单纯多训**。要到 3–5M 才能判断它是否随步数显现；若不显著，应优先考虑更完整的 per-action 特征（多段攻击的 hits/总伤害、X 费、抽牌/加费/上毒/易伤等）而不是继续堆步数。
-- **产物**：`runs/p1_60m_2026-12-08/`（`p1_60m_weights.pt`、`p1_60m_state.pt`、两份 1k `eval_seeds.jsonl`、`p1_60m.log`）；打包树 `pack/p1_amd.tar.gz`。
+- **续跑到 10M（61,603,840 → 71,696,384，+10.09M）**：改用 `--compact --no-graphs --micro 4096`，**3,232 步/秒、update 33.9s、峰值 15.2–21.8 GB**，无 NaN；200 局训练内评估很噪（greedy 17.0–18.5，final 17.38；sampled final 16.31），没有明显趋势。
+  - **1,000 局 greedy 配对（vs P1-init 18.40）**：P1-10M **18.67**，差 **+0.27（95% CI [−0.22, +0.76]，符号 p=0.059）**；act1 **+0.14（p=0.51）**、act2 **+0.54（CI [+0.07, +1.01]，p=0.019）**；0 胜。死因 Slime Boss 111 vs 115、Lagavulin 84 vs 83、Hexaghost 84 vs 93、Sentries 48 vs 55、Gremlin Nob 56（init 未进前八）。
+  - action 列的权重绝对值从 1M 的 0.0048 长到 10M 的 0.0182（其他列约 0.0497），说明模型**确实在用**这四个特征，但整体层数仍只在 +0.27。
+- **结论**：10M 也没有过“floor +0.5 且显著”的 gate；+0.27 的 p=0.059 是边缘，act2 +0.54 只在子组名义显著（未做多重比较校正），act1 基本不动。**P1 这 4 个 action facts 的收益不足以支撑继续按当前形式长训**；要么扩成更完整的 per-action 特征（多段 hits/总伤害、X 费、抽牌/加费/上毒/易伤），要么承认 18.4–18.7 是这批数据和架构的稳定平台，转搜索/其它方向。
+- **产物**：`runs/p1_60m_2026-12-08/`（`p1_60m_weights.pt`/`p1_60m_state.pt`、`p1_10m_weights.pt`/`p1_10m_state.pt`、init/1M/10M 三份 1k `eval_seeds.jsonl`、`p1_60m.log`、`p1_train_10m.log`、`p1_10m_log.jsonl`）；打包树 `pack/p1_amd.tar.gz`。
 
 ## 2. 当前状态
-- **P1 热启动（2026-12-08）**：60M pre-P1 权重已用 `tools/p1_warmstart.py` 转成 P1（新列/Adam 补零，起点与 60M 等价），AMD +1M 到 61,079,552；1k greedy P1-init **18.40**、P1-1M **18.61**，差 +0.21（CI −0.21..+0.62，p=0.40），act1 +0.31，0 胜；1M 内没有超过“继续训练”的证据。详见 1.21。
+- **P1 热启动（2026-12-08）**：60M pre-P1 权重已用 `tools/p1_warmstart.py` 转成 P1（新列/Adam 补零，起点与 60M 等价），AMD 续到 71,696,384（+10.09M）；1k greedy P1-init **18.40**、P1-1M **18.61**（+0.21，p=0.40）、P1-10M **18.67**（+0.27，CI −0.22..+0.76，p=0.059；act2 +0.54，p=0.019；act1 平），0 胜。action 列权重确实在长（0.0048→0.0182），但整体没过 +0.5 gate；**P1 当前 4 个特征不支撑继续长训**。详见 1.21。
 - **P1 与 AMD P2-lite（2026-12-08）**：P1 引擎 per-action 特征已提交（`1328548`：OBS 1961/v4、10×5×4 块、PlayHead +4 零初始化），旧 checkpoint 不兼容、尚未长训；同时修了 compact 路径的 relic/choice 截断和 CUDA 图共享池导致的 NaN。AMD 新实例上从 50M 续训 1M 的 A/B：50M 1k 18.26、baseline 18.66、P2-lite 18.81，**P2-lite 相对 baseline 仅 +0.14（CI −0.27..+0.55，p=0.57）无增益**，两者都 0 胜；+0.4–0.55 层来自继续训练（act1 为主）。详见 1.20。
 
 - **P0/P1 评估协议（2026-12-07）**：固定种子逐局评估已落地（`reset_seeds`、`eval.py`、`paired_eval.py`）。1,000 配对 A20 greedy：3M **16.25** vs 6M **16.03**（+0.22，CI −0.19..+0.61，p=0.53）；六 checkpoint 概率集成 greedy **16.10** vs 6M **+0.07**（CI −0.28..+0.41，p=0.89）、vs 3M **−0.15**（p=0.28）；sampled **15.43** vs 6M **−0.06**、vs 3M **−0.18**。**集成未过严格 gate，P3 蒸馏跳过**；confirmation pool 10777 未启用。详见 1.19。
