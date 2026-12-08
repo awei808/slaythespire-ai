@@ -39,6 +39,18 @@ def main():
     r = c.compute(b, a, zero(3), zero(3))
     assert np.allclose(r, [-0.3 * 10 / 70, -0.15 * 10 / 70, -0.05 * 10 / 70])
 
+    # healing counts heal_scale; damage is unchanged
+    c = RewardConfig(hp_by_act=(0.3, 0.15, 0.05, 0.0), heal_scale=0.5)
+    b = np.stack([row(hp=50), row(hp=50)])
+    a = np.stack([row(hp=40), row(hp=60)])
+    assert np.allclose(c.compute(b, a, zero(2), zero(2)), [-0.3 * 10 / 70, 0.3 * 10 * 0.5 / 70])
+
+    # battle/idle HP layering scales the hp term only; damage in battle keeps its weight, idle damage is halved
+    c = RewardConfig(hp=0.5, hp_battle_scale=1.0, hp_idle_scale=0.5)
+    b = np.stack([row(hp=70, in_battle=1), row(hp=70, in_battle=0)])
+    a = np.stack([row(hp=60, in_battle=1), row(hp=60, in_battle=0)])
+    assert np.allclose(c.compute(b, a, zero(2), zero(2)), [-0.5 * 10 / 70, -0.5 * 10 / 70 * 0.5])
+
     # human hp reference: paid only when the floor goes up; above the human line pays, below costs
     c = RewardConfig(floor=0.0, human_hp=0.5, human_hp_by_floor=(0.5, 0.4))
     b = np.stack([row(floor=1, hp=60, max_hp=100), row(floor=2, hp=60, max_hp=100), row(floor=1, hp=30, max_hp=100)])

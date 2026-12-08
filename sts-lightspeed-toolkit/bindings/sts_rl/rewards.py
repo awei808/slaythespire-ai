@@ -13,9 +13,11 @@ chest); a boss-tier relic uses ``boss_relic`` (tier from ``native.RELIC_FACTS``)
 needs full observations or explicit relic-id arrays; ``StsVecEnv`` passes the latter only when a relic weight is set.
 
 ``hp_by_act`` / ``floor_by_act`` replace ``hp`` / ``floor`` with four weights, one per act: the same step pays more
-(or less) late in the run. ``turn`` is paid on each end-turn action (the action, not a clock): ``turn = 20 * step``
-is "one turn costs twenty steps". ``human_hp`` compares the agent's hp/max_hp at each completed floor with a human
-reference table (``human_hp_by_floor``): positive when healthier than the human line, negative when below it.
+(or less) late in the run. ``heal_scale`` scales only the healing side of ``hp`` / ``hp_by_act`` (a positive hp
+change); damage keeps its full weight. ``turn`` is paid on each end-turn action (the action, not a clock):
+``turn = 20 * step`` is "one turn costs twenty steps". ``human_hp`` compares the agent's hp/max_hp at each completed
+floor with a human reference table (``human_hp_by_floor``): positive when healthier than the human line, negative when
+below it.
 """
 from dataclasses import dataclass, asdict
 from typing import Optional
@@ -62,6 +64,9 @@ class RewardConfig:
     human_hp_by_floor: Optional[tuple] = None   # human reference hp/max_hp for floors 1..N
     hp: float = 0.0            # per point of hp change, as a fraction of max hp (negative when hurt)
     hp_by_act: Optional[tuple] = None   # four weights (act 1..4) replacing hp when set: e.g. (0.2, 0.1, 0.05, 0)
+    heal_scale: float = 1.0    # healing (a positive hp change) counts this much in hp/hp_by_act; damage stays 1.0
+    hp_battle_scale: float = 1.0  # multiplier on hp/hp_by_act when the step starts in battle
+    hp_idle_scale: float = 1.0    # multiplier on hp/hp_by_act outside battle (campfire, events, map)
     max_hp: float = 0.0        # per point of max hp change
     gold: float = 0.0          # per point of gold change
     gold_earned: float = 0.0   # per point of gold gained: holding it pays nothing, spending or losing it costs nothing
@@ -116,7 +121,13 @@ class RewardConfig:
             r += self.act * np.maximum(a[:, G_ACT] - b[:, G_ACT], 0)
         if self.hp or self.hp_by_act is not None:
             w = self.hp if self.hp_by_act is None else np.asarray(self.hp_by_act, np.float64)[ai]
-            r += w * (a[:, G_HP] - b[:, G_HP]) / np.maximum(b[:, G_MAX_HP], 1)
+            delta = a[:, G_HP] - b[:, G_HP]
+            if self.heal_scale != 1.0:
+                delta = np.where(delta > 0, delta * self.heal_scale, delta)
+            if self.hp_battle_scale != 1.0 or self.hp_idle_scale != 1.0:
+                scale = np.where(b[:, G_IN_BATTLE] > 0, self.hp_battle_scale, self.hp_idle_scale)
+                delta = delta * scale
+            r += w * delta / np.maximum(b[:, G_MAX_HP], 1)
         if self.max_hp:
             r += self.max_hp * (a[:, G_MAX_HP] - b[:, G_MAX_HP])
         if self.gold:
