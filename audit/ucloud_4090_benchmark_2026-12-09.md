@@ -6,7 +6,7 @@
 - **全功能 4 轮平均 4,653.1 步/秒**（update 23.59 s、rollout 4.73 s、峰值显存 4.96 GB）。100M 步纯训练约 **6.0 小时**，加每 2M 一次 200 局评估约 **7–8 小时**。
 - 新架构 vanilla A20（不启用 modifier/BC prior/W）Graphs + micro 1024 为 **5,105.9 步/秒**，峰值 4.93 GB；这是当前 4090 上最快的稳定配置。
 - **2,511 / 2,605 步/秒是旧架构在 4060 上的记录**，不是当前新架构的基线。当前新架构在 4060 上单 iteration 为 **403.5 步/秒**（Graphs OOM 后 eager micro 256），两者不可直接比。
-- 4090 的瓶颈不是显存容量、带宽或模拟器，而是 **update 里大量小批量 forward/backward + 146 动作头 + Python/发射开销**；rollout 则是单线程 Python + 每步 GPU 同步。
+- 4090 的瓶颈不是显存容量、带宽或模拟器，而是 **update 里大量小批量 forward/backward + 图外 PPO loss/优化器 + Python/发射开销**；rollout 则是单线程 Python + 每步 GPU 同步。
 
 ## 1. 平台
 
@@ -128,19 +128,19 @@ export PYTHONPATH=$PWD/bindings
 
 全功能一次 iteration 约 28.3 s，其中 update 23.59 s（83%）、rollout 4.73 s（17%）。模拟器本身 131,072 步只需约 0.06 s（2.25M 步/秒），所以 rollout 的 4.7 s 几乎全是 Python 逻辑与 GPU 同步。
 
-### 5.2 update：384 个小 micro-batch + 固定 146 动作头
+### 5.2 update：384 个小 micro-batch + 图外 PPO loss
 
 `ppo.update` 的结构（`examples/silent_a20/ppo.py`）：
 
 - 3 epochs × 16 minibatches（`minibatch=8192`）；
-- 每个 minibatch 再按 `micro=1024` 和 `token-budget=98304` 切成 8 个 micro-batch（重状态会更小）→ **约 384 次 forward/backward**；
+- 每个 minibatch 再按 `micro=1024` 和 `token-budget=98304` 切成 8 个 micro-batch（重状态会更小）→ **约 384 次 forward/backward**（Graphs 已把模型 fwd+bwd 捕获成图）；
 - 每个 minibatch 做一次 `clip_grad_norm_` 与 `opt.step()`（48 次 AdamW）。
 
-模型只有 4.34M 参数、d_model 256、4 层，但**每个状态要对 146 个动作打分**：micro 1024 时一次 forward 就是 1024×146 ≈ 15 万行动作特征。动作头是固定成本，即使大部分动作被 mask 掉也要算完；draw-pile 逐牌 token 又增加了每个状态的 token 数。结果是 GEMM 形状小、层数浅，4090 的 Tensor Core 根本吃不满。
+模型 4.34M 参数、d_model 256、4 层；主计算是 4 层 Transformer（compact 约 45–60 token，FFN d256→1024→256），`pi` 的 146 维线性很小。`PlayHead`/`PotionHead` 的 eager 路径只对合法动作打分；**静态图路径**为了固定形状会为所有槽位打分（play 50、potion 30），这是图路径的固定浪费，但相对 Transformer 很小。真正的固定开销是 **每个 micro 的图外 PPO loss / advantage / BC prior / 索引**：384 个 micro、每个 1024 样本，tensor 小、kernel 多，Python/发射占比高。
 
-### 5.3 CUDA Graphs 只盖住 forward，backward 仍是逐算子
+### 5.3 CUDA Graphs 覆盖 fwd+bwd，图外是 PPO loss/clip/优化器
 
-`graphs.py` 的 `GraphedPolicy` 用 `make_graphed_callables` 捕获的是 `StaticPolicy` 的**前向**；反向、loss、clip、AdamW 仍然逐算子发射。所以 Graphs 相对无 Graphs 只快约 13%（5,106 vs 4,509），而不是数倍。
+PyTorch 的 `make_graphed_callables` 会把 `StaticPolicy` 的**前向和反向**都捕获成图（官方文档：forward 追加 backward 节点，backward 走 CUDA graph）；模型 fwd/bwd 的发射开销已经被图消掉。图外仍是 `Categorical` / ratio / clip / value / entropy / BC prior、`clip_grad_norm_`、AdamW 和索引；这些是 384 个小 micro 的逐算子/Python 开销。Graphs 相对无 Graphs 只快约 13–16%，说明剩余时间主要是模型 kernel 本身（小 GEMM/注意力/逐元素）与图外 loss/优化器，而不是“backward 没进图”。
 
 图池按（批大小, token 布局）私有：micro 1024 时峰值约 4.9 GB，稳定；micro 2048 时最大布局的私有池在 24 GB 上仍会 OOM（上面那行“Graphs micro 2048”就是捕获阶段 OOM，随后回退 micro 1024 eager）。micro 4096 虽然显存够（13.5 GB），但 update 更慢（26.4 s），没有收益。
 
@@ -206,4 +206,4 @@ python examples/silent_a20/train.py \
 
 - `data/sts_human` 未上传；只影响重新训练 `human_bc.py`，不影响本次 `--bc-prior` 训练。
 - pip NVIDIA 包未补齐（见 2.7）；目前由系统 CUDA 12.6 兜底，4 轮训练已验证。若长训出现缺库，再补 `nvidia-cublas-cu12==12.6.4.1` 等。
-- 24 GB 显存对当前 4.34M 参数模型明显富余；继续买更大 GPU（A100/H100）不会按比例提速。要提速优先：更快的单核 CPU、把反向也纳入 Graphs / `torch.compile`、减少 146 动作头的固定成本、或只计算合法动作。
+- 24 GB 显存对当前 4.34M 参数模型明显富余；继续买更大 GPU（A100/H100）不会按比例提速。要提速优先：更快的单核 CPU、减少图外 PPO loss/索引/优化器开销（micro 2048 若可行、`torch.compile`）、降低静态图路径的固定槽位打分（play 50/potion 30）或改混合路径；146 维 `pi` 线性本身不是主因。

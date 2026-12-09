@@ -428,7 +428,7 @@ python examples/silent_a20/train.py \
   - **下一架构全功能（`--modifier --bc-prior 0.05 --w-every 4`），Graphs，micro 1024，4 it：4,653.1 步/秒、update 23.59 s、rollout 4.73 s、峰值 4.96 GB。**
   - 无 Graphs micro 4096：4,196.2 步/秒（更慢，峰值 13.49 GB）；Graphs micro 2048：捕获 OOM 回退 3,933.0 步/秒。**24 GB 上 micro 2048 + Graphs 仍 OOM，micro 1024 是安全上限。**
 - **结论**：4090 全功能约为 4060 当前新架构（403.5 步/秒，Graphs OOM→eager micro 256）的 **11.5×**；约为 4060 旧架构（pre-P1，无 draw/modifier/BC/W）记录 2,511 的 **1.85×**（但模型更重，口径不同）。100M 全功能纯训练约 6.0 h，加评估约 7–8 h。**2,511/2,605 是旧架构记录，不能当新架构基线。**
-- **瓶颈**：update 占 83%；3 epochs × 16 minibatch × 8 micro ≈ 384 次 forward/backward，48 次 clip+AdamW；模型仅 4.34M 参数但每个状态固定算 **146 个动作**，GEMM 小、Tensor Core 吃不满；Graphs 只盖 forward，backward/clip/opt 仍逐算子。rollout 4.7 s 里模拟器只占 ~0.06 s，其余是单线程 Python、numpy、分叉和 64 次 GPU 同步。24 GB 显存/带宽/PCIe 都不是瓶颈；**8 GB 上显存才是限制**（图池 OOM → micro 256 → 403）。
+- **瓶颈**：update 占 83%；3 epochs × 16 minibatch × 8 micro ≈ 384 次 forward/backward，48 次 clip+AdamW。模型主计算是 4 层 d256 Transformer（compact 约 45–60 token，FFN 1024）；`pi` 的 146 维线性很小。`PlayHead`/`PotionHead` 的 eager 路径只算合法动作，静态图路径固定算 play 50/potion 30 槽位（图路径的固定浪费，但相对 Transformer 小）。Graphs 已覆盖模型 fwd+bwd；图外是 PPO loss/ratio/clip/value/entropy/BC prior、`clip_grad_norm_`、AdamW 和索引，384 个小 micro 的 Python/逐算子开销是主项。rollout 4.7 s 里模拟器只占 ~0.06 s，其余是单线程 Python、numpy、分叉和 64 次 GPU 同步。24 GB 显存/带宽/PCIe 都不是瓶颈；**8 GB 上显存才是限制**（图池 OOM → micro 256 → 403）。
 - **推荐命令**：`--compact --micro 1024 --token-budget 98304 --mem-cap 0.9`，保持 Graphs 默认开启；不要 micro 2048/4096。完整命令与产物见 `audit/ucloud_4090_benchmark_2026-12-09.md`。
 
 ## 2. 当前状态
