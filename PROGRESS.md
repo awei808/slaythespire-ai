@@ -417,7 +417,22 @@ python examples/silent_a20/train.py \
 - **审查修正（2026-12-08，commit 5cbce3e）**：修了派生数值二次缩放——Shelled Parasite 的 Suck 回血和 Spire Shield 的 SMASH 格挡都来自已缩放的攻击，改走 `healRaw`/`addBlockRaw`（A0 SMASH 51→42 而非 35；A20 固定 99→82 不变）；Suck A0 10→8、A20 12→10。SURROUNDED + modifier 的意图/实际改为同一顺序（A20 Shield/Spear 57 显示=实际；vanilla 公式未改）。modifier 局不再进 `RunArchive`（`episodes.jsonl`/`runs/` 均不写），`train.py REAL`、`ai_fights.py`、static/compact checks 过滤 modifier，`sts_rl.replay --game` 拒绝 modifier 局。`train_state.pt` 保存 `opt_w` 和 `modifier`，`--resume` 无 `--modifier` 时沿用；`modifier_share` 记录本轮实际使用值；VecEnv 构造时 clamp share；加 `--no-modifier`。`architecture_check.py` 扩到 Lagavulin Metallicize、Suck（A0/A20）、SMASH（A0/A20）、Collector/Automaton/Reptomancer 召唤、玩家侧 obs/mask 不变、SURROUNDED 意图=实际、modifier 重放。
 - **CUDA Graphs 回退/OOM 修复（2026-12-09，未提交）**：真实 A20 rollout 有 19 种 compact 布局；`GraphedPolicy` 原先把第 5 种回退成 194-token `MAX_KEEP` 图，8 GB + `--mem-cap 0.8` 下 4 张图已 reserved ~5.8 GB，第 5 张捕获即 OOM。`train.py` 的 OOM 重试只减半 micro、不清 graphs，micro 到 64 后可静默死循环。现在：无匹配布局走 eager（同一个 `StaticPolicy`，不捕获大图）；OOM 时 `graphs.graphs.clear()`、`eager.clear()`、丢弃 graphs、`empty_cache()` 后重试，eager 再 OOM 才减半 micro，最多 6 次、到 64 仍 OOM 则抛错。本机 8 GB 单 iteration（2048×64、compact、micro 512、modifier+bc-prior+W）实测：rollout 29.6 s、update 295 s（自动降到 micro 256 eager）、peak 2.01 GB；`weights.pt`/`train_state.pt` 正常，archive 849 局全部 modifier=0；`static_check`/`compact_check`/selftest 全过。AMD 仍按 `--no-graphs --micro 4096 --token-budget 393216`，先跑单 iteration smoke 再开 100M。
 
+### 1.23 UCloud 4090：环境修复与训练基准（2026-12-09）
+
+- **平台**：RTX 4090 24 GB（sm_89，24,564 MiB）、14 vCPU/64 GB、Ubuntu 22.04、driver 570.153.02、torch 2.9.1+cu126；Python 3.12（conda py312），Linux 原生构建。
+- **环境修复**：torch 导入实际缺 `libcupti.so.12`（不是 libcups，终端字体误读）→ `nvidia-cuda-cupti-cu12==12.6.80`；随后 `ncclGroupSimulateEnd` 未定义 → `nvidia-nccl-cu12==2.27.5`；容器缺 `g++` → `apt-get install g++`；`cmake+ninja` 编译 sim；`sts_env_check check 200 20 silent` OK，原生 bench **2,247,752 步/秒**（16 线程）。trainer 需 `PYTHONPATH=$PWD/bindings`，`.so` 同步到 `build/core/Release/`。
+- **人类 BC**：`runs/human_bc` 原本缺失，已上传 card/campfire/route/metrics（2.5 MB）；`card.pt` MD5 `9a8ebcc4b10f25ed622e7cff5ae5057c` 与本地一致。
+- **基准（A20，2048×64=131,072 步/iteration，compact）**：
+  - 新架构 vanilla，Graphs，micro 1024，`--mem-cap 0.9`，4 it：**5,105.9 步/秒**、update 20.94 s、rollout 4.75 s、峰值 4.93 GB。
+  - 新架构 vanilla，无 Graphs，micro 2048，4 it：4,508.8 步/秒、update 24.83 s、rollout 4.27 s、峰值 7.45 GB。
+  - **下一架构全功能（`--modifier --bc-prior 0.05 --w-every 4`），Graphs，micro 1024，4 it：4,653.1 步/秒、update 23.59 s、rollout 4.73 s、峰值 4.96 GB。**
+  - 无 Graphs micro 4096：4,196.2 步/秒（更慢，峰值 13.49 GB）；Graphs micro 2048：捕获 OOM 回退 3,933.0 步/秒。**24 GB 上 micro 2048 + Graphs 仍 OOM，micro 1024 是安全上限。**
+- **结论**：4090 全功能约为 4060 当前新架构（403.5 步/秒，Graphs OOM→eager micro 256）的 **11.5×**；约为 4060 旧架构（pre-P1，无 draw/modifier/BC/W）记录 2,511 的 **1.85×**（但模型更重，口径不同）。100M 全功能纯训练约 6.0 h，加评估约 7–8 h。**2,511/2,605 是旧架构记录，不能当新架构基线。**
+- **瓶颈**：update 占 83%；3 epochs × 16 minibatch × 8 micro ≈ 384 次 forward/backward，48 次 clip+AdamW；模型仅 4.34M 参数但每个状态固定算 **146 个动作**，GEMM 小、Tensor Core 吃不满；Graphs 只盖 forward，backward/clip/opt 仍逐算子。rollout 4.7 s 里模拟器只占 ~0.06 s，其余是单线程 Python、numpy、分叉和 64 次 GPU 同步。24 GB 显存/带宽/PCIe 都不是瓶颈；**8 GB 上显存才是限制**（图池 OOM → micro 256 → 403）。
+- **推荐命令**：`--compact --micro 1024 --token-budget 98304 --mem-cap 0.9`，保持 Graphs 默认开启；不要 micro 2048/4096。完整命令与产物见 `audit/ucloud_4090_benchmark_2026-12-09.md`。
+
 ## 2. 当前状态
+- **UCloud 4090 基准（2026-12-09）**：全功能（modifier + BC prior + W）4 轮平均 **4,653.1 步/秒**、update 23.59 s、rollout 4.73 s、峰值 4.96 GB；原版新模型 Graphs micro 1024 为 **5,105.9 步/秒**。100M 全功能纯训练约 6.0 h，加评估约 7–8 h。**2,511/2,605 是旧架构 4060 记录；当前新架构 4060 单 iteration 为 403.5 步/秒（Graphs OOM→eager micro 256），三者不可直接比。** 详见 1.23 与 `audit/ucloud_4090_benchmark_2026-12-09.md`。
 - **下一架构已落地（2026-12-08）**：敌人整体 ×5/6 的每局 `modifier`（40%→20% 退火、评估 vanilla）、draw pile 逐牌 token（dense 194）、宏观 W 读出（辅助 MSE，body detach）、人类 OOC 软先验（card+campfire，`beta*log p`，无硬 mask）均已实现并通过 `architecture_check` / `compact_check` / `static_check` / `fork_check` / `combat_check`；`train.py --smoke --modifier --bc-prior 0.05 --w-every 1` 跑通。旧权重不兼容新 token 布局，需从零训练。审查后修了派生数值二次缩放、modifier 局归档/统计污染和 SURROUNDED 意图差 1；详见 1.22。
 - **P1 热启动（2026-12-08）**：60M pre-P1 权重已用 `tools/p1_warmstart.py` 转成 P1（新列/Adam 补零，起点与 60M 等价），AMD 续到 71,696,384（+10.09M）；1k greedy P1-init **18.40**、P1-1M **18.61**（+0.21，p=0.40）、P1-10M **18.67**（+0.27，CI −0.22..+0.76，p=0.059；act2 +0.54，p=0.019；act1 平），0 胜。action 列权重确实在长（0.0048→0.0182），但整体没过 +0.5 gate；**P1 当前 4 个特征不支撑继续长训**。详见 1.21。
 - **P1 与 AMD P2-lite（2026-12-08）**：P1 引擎 per-action 特征已提交（`1328548`：OBS 1961/v4、10×5×4 块、PlayHead +4 零初始化），旧 checkpoint 不兼容、尚未长训；同时修了 compact 路径的 relic/choice 截断和 CUDA 图共享池导致的 NaN。AMD 新实例上从 50M 续训 1M 的 A/B：50M 1k 18.26、baseline 18.66、P2-lite 18.81，**P2-lite 相对 baseline 仅 +0.14（CI −0.27..+0.55，p=0.57）无增益**，两者都 0 胜；+0.4–0.55 层来自继续训练（act1 为主）。详见 1.20。
@@ -429,7 +444,7 @@ python examples/silent_a20/train.py \
 - **本地评估/奖励工具（2026-12-08）**：`examples/silent_a20/eval.py` 行新增 `turns_total/turns_max/fights/upgrades/deck/relics/picked/offers/prismatic`；`train.py` 的评估行新增 `truncated/turns_mean/turns_max/long_fights`（文档 8.3 A2/A4）。`rewards.py` 加 `hp_battle_scale` / `hp_idle_scale`（默认 1.0，P2-lite 分层 HP 开关），`verify/reward_check.py` 已覆盖并通过。已准备 `config_p2_layered.json`（battle 1.0 / idle 0.5，其余同 hp40），计划从 40M 做 2M 的 baseline vs P2-lite 同 init/同预算对照；尚未启动训练。
 - **A20 全对局参数/样本调优（2026-12-07）**：只改奖励参数和树分叉占比，最好的是 3M 检查点 A20 greedy **15.6**（200 局，5M 基线 14.0），A0 28.4；续训到 6M 为 15.3 / A0 29.0，已横盘，不再上 10M。最佳 A20 权重 `runs/silent_a20_3m_hp40/milestones/w0003M.pt`，6M `runs/silent_a20_3m_hp40/weights.pt`；仍 0 胜，精英/Boss 场景胜率未变。详见 1.18。无分叉对照已完成：官方口径 14.9 vs 分叉 15.6（约 1σ），n=64 口径反过来 15.14 vs 14.74，场景级几乎相同——**没有分叉干扰学习的证据，保留 `--tree-k 4`**。
 - **AMD Radeon Cloud A0 训练已完成**（2026-12-06 14:52 起，20:28 抓取）：实例 `rgapi-one-click-52003-7b053882`（W7900D 48 GB × 16 核，ROCm 7.2.4 / PyTorch 2.10.0），最终 **60,030,976 步**；最终 200 局 A0 0 胜/floor 26.5（max 50）、A20 0 胜/floor 11.9（max 33）。归档 144,634 局里有 **2 个唯一胜局 + 1 个 floor 55 心脏失败**（真实初始卡组，replay 均通过）。权重/日志/归档已回收到 `runs/amd_final/`，监控任务已停止。详见 1.13/1.15。
-- **本机 A0 训练已完成**：`runs/silent_a0` 跑到 30,015,488 步正常退出（18:13），最终评估 A0 0 胜/floor 23.3、A20 0 胜/floor 11.3；`--micro 256 --mem-cap 0.8` 后期约 1,400–2,100 步/秒、峰值 1.77 GB。GPU 已空闲；A0 胜率未达标，暂不切 A20。当前是狂暴模式（140 W）+ 核显；A20 基准 2,605–2,640 / update 41 s；狂暴相对游戏模式（文档 2,511 / 42.4 s）只快 4–5%，训练功耗 59–76 W、温度到 87 °C，未触及 140 W 上限，**没有为速度开狂暴的必要，游戏模式足够；在意温度/噪音可切回游戏模式，速度基本不变**。之前办公模式 + 独显直连下 A0 只有 780–835 步/秒。
+- **本机 A0 训练已完成**：`runs/silent_a0` 跑到 30,015,488 步正常退出（18:13），最终评估 A0 0 胜/floor 23.3、A20 0 胜/floor 11.3；`--micro 256 --mem-cap 0.8` 后期约 1,400–2,100 步/秒、峰值 1.77 GB。GPU 已空闲；A0 胜率未达标，暂不切 A20。当前是狂暴模式（140 W）+ 核显；A20 基准 2,605–2,640 / update 41 s；狂暴相对游戏模式（文档 2,511 / 42.4 s）只快 4–5%，训练功耗 59–76 W、温度到 87 °C，未触及 140 W 上限，**没有为速度开狂暴的必要，游戏模式足够；在意温度/噪音可切回游戏模式，速度基本不变**。之前办公模式 + 独显直连下 A0 只有 780–835 步/秒。**2026-12-09 更新：以上 2,511/2,605 均为旧架构记录；当前新架构（modifier+draw+BC+W）在 4060 上单 iteration 403.5 步/秒（Graphs OOM→eager micro 256，rollout 29.6 s/update 295.3 s/peak 2.01 GB）；4090 全功能 4,653.1。不要把 2,511 当新架构基线。**
 - **A0 → A20 衔接已验证**（详见 1.12）：新 out 用 `--init runs/silent_a0/weights.pt --ascension 20`（推荐，配 `--lr 0.0001`）；或同一 out `--resume --ascension 20`（保留优化器状态）。`--resume` 不带 `--ascension` 时沿用存档里的档位。
 - **本机 A20 人类 HP 差分续训中**（2026-12-07 12:41 起）：由于 AMD 无空闲 GPU，从 `runs/silent_a20_human` 的 1,572,864 步 `--resume --steps 5000000`，约 2,000–2,500 步/秒。2,621,440 步（200 局/档）：A20 sampled 12.61 / greedy **14.26**（max 33），A0 sampled **26.76（1/200 胜）** / greedy 27.48；A20 仍 0 胜。
 - 第一次 A20 基线（完整 token 路径，3.54M 步，未存盘）日志在 `runs/silent_a20_tree_k4_attempt1_dense/`；2.1M 步评估：采样 6.89 层 / 贪心 6.97 层，胜率 0。
@@ -443,6 +458,7 @@ python examples/silent_a20/train.py \
 
 ## 3. 下一步
 
+- **UCloud 4090 100M 训练（待启动）**：环境/数据已就绪；推荐 `--modifier --bc-prior 0.05 --w-every 4 --compact --micro 1024 --token-budget 98304 --mem-cap 0.9`，保持 Graphs 默认开启，输出 `runs/silent_a20_next`。全功能 4 轮 4,653.1 步/秒，100M 约 6 h（含评估 7–8 h）。完整命令见 `audit/ucloud_4090_benchmark_2026-12-09.md` 第 6 节。
 - **P2 EMA / P4 战斗可学习性（P1 之后）**：P1 集成未过 gate，P3 蒸馏跳过。下一步先做零训练的 EMA（同一 1,000 种子协议对比 single/3M/6M），再做战斗场景的 learnability 加权（`p(1-p)^3` 或按 encounter/act 分层）并重点补 act1 精英/Boss；两个候选都必须先过 1,000 局 gate，胜者再用 seed-base 10777 的 confirmation pool 复核。search 仍因 public-info determinization / C++ 改造和 replay/fork fidelity 排在后面。详见 1.19。
 - **AMD 60M 已完成，0 eval 胜但归档有 2 个唯一胜局 + 1 个心脏失败**：下一步优先用 `runs/amd_final/wins/`、`act4.jsonl`、`top50.jsonl` 做自模仿/行为克隆和后期课程，而不是直接切 A20；固定 eval 200 局对 ~0.001–0.005% 的胜率样本太小。详见 1.15。
 1. **本机 A0 阶段已完成（30M），但胜率未达标，暂不切 A20**：最终评估 A0/A20 均 0 胜，未满足“胜率高了切 A20”；A20 热启动命令保留如下，等 A0 胜率或 AMD 60M 对照有结论后再执行：
@@ -476,6 +492,7 @@ python examples/silent_a20/train.py \
 | 紧凑 token 检查 | `sts-lightspeed-toolkit/verify/compact_check.py` |
 | 静态路径检查 | `sts-lightspeed-toolkit/verify/static_check.py` |
 | Linux 验证包 | `pack/sts_linux_check.tar.gz`（`bash sts_linux_check/linux_check.sh [--with-torch]`） |
+| UCloud 4090 环境/基准 | `audit/ucloud_4090_benchmark_2026-12-09.md` |
 | CUDA 图管理器 | `sts-lightspeed-toolkit/examples/silent_a20/graphs.py` |
 | 第一次尝试（完整 token 路径，已停） | `sts-lightspeed-toolkit/runs/silent_a20_tree_k4_attempt1_dense/` |
 | 本机 A0 训练（已完成 30M） | `sts-lightspeed-toolkit/runs/silent_a0/`（`train.log`、`log.jsonl`、`weights.pt`、`milestones/`） |
