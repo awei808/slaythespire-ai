@@ -335,6 +335,7 @@ def main():
                 torch.cuda.synchronize()
             t1 = time.perf_counter()
             agent.train()
+            oom_retries = 0
             while True:      # a micro-batch that does not fit is halved (the few optimizer steps taken are repeated)
                 try:
                     m = update(agent, opt, ro, adv, vt, tr, micro, amp, device, compact=a.compact, budget=a.token_budget,
@@ -342,8 +343,23 @@ def main():
                     break
                 except torch.cuda.OutOfMemoryError:
                     opt.zero_grad(set_to_none=True)
+                    oom_retries += 1
+                    if graphs is not None:
+                        # The graph pools are not part of the allocator cache: dropping the object is what frees
+                        # them. Retry eagerly first; only halve micro if eager also does not fit.
+                        graphs.graphs.clear()
+                        graphs.eager.clear()
+                        graphs = None
+                        print(f"OOM: dropped CUDA graphs (micro {micro}), retrying eagerly", flush=True)
+                    else:
+                        new_micro = max(micro // 2, 64)
+                        if new_micro == micro:
+                            raise
+                        print(f"OOM: micro {micro} -> {new_micro}", flush=True)
+                        micro = new_micro
                     torch.cuda.empty_cache()
-                    micro = max(micro // 2, 64)
+                    if oom_retries > 6:
+                        raise
             if device.type == "cuda":
                 torch.cuda.synchronize()
             for t in range(T):                       # the normaliser moves between rollouts, never inside one
