@@ -2,7 +2,9 @@
 
 日期：2026-12-07
 用途：指导 `D:/slaythespire-ai` 静默猎手 A0→A20 训练项目
-依据：联网检索的公开资料 + 本项目 `PROGRESS.md` / `sim/docs/env.md` / `agent.py` 实际代码
+依据：联网检索的公开资料 + 本项目历史进度、`sim/docs/env.md` / `agent.py` 实际代码
+
+> 本文是 2026-12-07 的分析快照；其中的模型层数、项目状态和建议不一定代表当前结论。实验状态请查根目录 [PROGRESS.md](../PROGRESS.md)，原时间线已移至 [progress_history.md](progress_history.md)。长战斗/截断与棱镜碎片专题见本文末尾链接。
 
 ---
 
@@ -36,7 +38,7 @@
   - 单局结果对决策质量是**弱证据**：好决策可能输、坏决策可能赢。
   - 若让策略看到 seed / RNG 计数器，就是开挂（SL）；本项目硬性约束第 3 条已明确禁止，做得对。
   - 正确的解法是 **chance node / determinization**：在公开信息边界内把隐藏信息重掷 K 次取期望。
-- **本项目现状**：`VecEnv.fork(src, dst)` 拷贝的是**含 RNG 状态的完整状态**，得到的是"同一次随机性下的不同动作分支"（降方差），**不是**"K 个重掷世界"（建模期望）。这两个是不同工具，不能互相替代。PROGRESS.md 已把 search 因 "public-info determinization / C++ 改造" 排在后面——这个判断是准确的。
+- **本项目现状**：`VecEnv.fork(src, dst)` 拷贝的是**含 RNG 状态的完整状态**，得到的是"同一次随机性下的不同动作分支"（降方差），**不是**"K 个重掷世界"（建模期望）。这两个是不同工具，不能互相替代。历史阶段关于搜索的讨论见[完整进度时间线](progress_history.md)。
 
 ### 1.3 动作空间由策略自己塑造（StS 独有，最被低估的一点）
 
@@ -82,7 +84,7 @@
   - **A17–19 是"规则变化"而非"数值缩放"**：同一敌人加了新招式/改了行动模式。意味着从 A0 迁移到 A20 时，**某些 encounter 的最优打法本身不同**，obs 里的 `ascension` 只是一个标量，模型必须自己学会"这个档位下这个怪不一样"。
   - **A20 双 Boss**：Act 3 后连打两个 Boss，奖励的是**续航与资源保留**而不是一次性爆发。这把信用分配窗口进一步拉长。
   - **A10 诅咒 + A11 少一个药水槽 + A12 升级减半**：同时压缩了"删牌""药水缓冲""升级"三条容错通道。
-- **本项目现状**：课程学习 A0→A20 已实现且 A0/A20 obs 同形状（1.12）。但 PROGRESS.md 记录 A0 30M/60M 也 0 胜，说明课程的前半段没有建立起可迁移的通用能力。
+- **本项目现状（2026-12-07 快照）**：当时 A0→A20 课程已实现，A0/A20 observation 同形状。后续训练结果与当前基线见[历史时间线](progress_history.md)和根目录 [PROGRESS.md](../PROGRESS.md)。
 
 ### 1.10 敌人行为：记忆 + 概率分支
 
@@ -297,103 +299,13 @@ A0 30M 与 AMD 60M 都是 0 胜（A0 floor 23.3 / 26.5）。加上 A17–19 的�
 | saschb2b.github.io/game-mechanics/games/slay-the-spire | 机制总览、减法构筑、反连胜 RNG |
 | github.com/xxMARU/game-design-research 静默猎手深度案例 | 设计哲学、信息博弈、fun=learning |
 | Steam 社区 A20 讨论帖 | 静默构筑的情境依赖性、A20 人类胜率量级 |
-| 本项目 `PROGRESS.md`（1.10–1.19）、`audit/sim_audit_2026-12-05.md`、`sim/docs/env.md`、`examples/silent_a20/agent.py` | 现状、obs 组成、已验证结论 |
+| 本项目 [历史进度](progress_history.md)（1.10–1.19）、`audit/sim_audit_2026-12-05.md`、`sim/docs/env.md`、`examples/silent_a20/agent.py` | 当时的现状、obs 组成、已验证结论 |
 
 ---
 
-## 8. "无限"（回合内循环）对训练的影响
+## 8–9. 独立专题
 
-### 8.1 机制事实
+原报告中的长战斗/截断分析和棱镜碎片核查已拆分，保留完整细节：
 
-回合内无限的成立条件是**每轮抽牌与产费 ≥ 出牌消耗**。主要约束是能量 3 点、每回合抽 5 张、手牌上限 10（超出直接浪费，`env.md` 明确）。
-
-静默（STS1）的两条实现路径：
-
-- **弃牌引擎（真无限）**：计算下注（弃整手牌抽等量，升级后不消耗）+ 杂技 / 早有准备 / 本能反应（弃牌时抽 2）/ 战术大师（弃牌时 +1 能量）；肾上腺素（0 费 +2 能量）；梦魇 + 双重存在；计划妥当（保留）。
-- **出牌数引擎（把"打出牌数"变成攻防资源）**：精准 + 刀刃之舞（0 费小刀）+ 余像（每张牌 +1 格挡）/ 千刀万剐（每张牌对全体造成伤害）/ 终结技。
-- 毒流不是无限，但是"时间换伤害"的极端：催化剂 ×2/×3。
-
-### 8.2 六条具体影响
-
-**(1) 拖延已经在发生，且零惩罚。** 实测 `runs/amd_final/episodes.jsonl`（144,634 局）：**14 场战斗 ≥30 回合，全部 14 场以阵亡告终**（`hp_after=0`）。最长 115 回合，全是满血 70 进入的 act1 Lagavulin（101–115 回合，10 场）与 Slime Boss（30 回合，4 场）。当前最优配置 `config_3m_hp40.json` 的 `r_step=0.0`、`r_turn=0.0`，**烧回合没有任何代价**。
-
-这是"退化版无限"：策略已经找到"多活 100 回合"的打法，只是还没找到"永远不死"的打法。Lagavulin 每回合涨力量，所以拖延必输——这解释了为什么偏偏是它。
-
-> 存疑需核实：同一 (turns, floor, encounter, hp) 组合重复出现（115×4、110×3、101×3），提示这些是同一种子/场景的重复副本，**有效样本量比 14 更小**。可能是 `start_share`/`thin_share` 的复制或种子复用，需要单独查。
-
-**(2) 截断语义是"不算输"，对真无限会形成自指价值不动点。** `rollout.py:86-88` 对 `trunc` 取 `final_obs` 的价值，`:115` 设 `next_v[trunc]=trunc_v[trunc]`、`cont=0`。对时间上限这是标准正确做法；但对"永远不会结束"的循环状态，V(s) 的目标又是 V(s) 自己，形成自指不动点，估值会被抬到循环的稳态收益上，让循环状态在 critic 眼里"很有吸引力"。
-
-实测：**144,634 局 `truncated=0`，最大步数 926，`max_steps=5000`（5.4 倍余量）**。这条代码路径**从未被任何一局触发过**，是完全未测试的冷路径。
-
-**(3) 训练/评估语义不一致。** 训练侧把截断当"没输、可继续"（自举）；`train.py:73` 评估聚合只看 `e["won"]`，截断局计为非胜。真无限一旦出现，训练认为"还有未来"，评估认为"没赢"。
-
-**(4) 无限是 StS1 的正确解，策略会主动去找它。** Amber Eye 的铁甲 agent 最终收敛到 "hard forcing looping decks"（消耗循环）。所以"防策略学坏"与"让策略学会无限"是一体两面：**不能靠惩罚回合数来治拖延**，那会同时惩罚掉真正的无限。惩罚必须打在"没有进展的回合"上。
-
-**(5) 搜索层必须显式处理环。** Amber Eye：置换图里可能有环（如"无用的"无限循环），MCGS 实现时必须检测并剪断；随机性用双重渐进扩展限制重采样次数，否则搜索永远越不过那一步。本项目目前无搜索，这是 P5 的前置约束。
-
-**(6) 模拟器保真风险集中在长战斗。** 循环意味着每场战斗上千次洗牌、手牌上限 10 的溢出丢弃、多选牌界面（最多 10 次选择）反复进出。`agent.py:84` 的注释已记录过"策略学会停在选牌界面里而不输掉战斗，直到 max_steps"的退化。115 回合的 Lagavulin 战已经在压这些路径。
-
-### 8.3 建议
-
-| 优先级 | 建议 | 理由 / 验证标准 |
-|---|---|---|
-| A1 | **加"无进展回合"惩罚，而不是回合数惩罚**。判据用引擎已有信号：连续 N 回合敌人总 HP 未下降且玩家无格挡/能量盈余 → 惩罚 | 见 8.2(4)：回合数惩罚会误伤真无限 |
-| A2 | **把"每场战斗回合数"和"截断率"做成常驻指标** | `turns` 已在 `path` 里、`truncated` 已在 episode dict 里，但没有任何地方把它们当训练指标报出来。没有这两个数就发现不了"开始拖延"或"出现循环" |
-| A3 | **给完整对局训练加单场战斗回合上限**，超限按终止处理或给大额惩罚 | `env.md:34` 明确 sim 内部无回合/步数上限、由调用方截断；目前只有 `combat_env` 有 `timeout_penalty`，完整对局训练器没有 |
-| A4 | **统一截断口径**：评估把 `truncated` 单独报一栏 | 见 8.2(3) |
-| A5 | **真机回放验证**：挑 `turns` 最大的几局（115 回合 Lagavulin）跑 `python -m sts_rl.replay <run.json> --game`，确认 `reproduces: yes` | 循环/长战斗是最容易暴露 sim 与真机分歧的场景；这是项目已有的回归手段（约束 2） |
-| A6 | 搜索实现必须带环检测 + 双重渐进扩展（依赖 P5） | Amber Eye 的明确要求 |
-
-**不要做**：不要靠调大 `r_turn` 负值治拖延（会惩罚真无限）；不要靠减小 `max_steps`（5000 相对实测最大 926 有 5.4 倍余量，现在动只会掩盖问题）。
-
----
-
-## 9. 棱镜碎片（Prismatic Shard）核查结论
-
-### 9.1 官方效果（已查证）
-
-商店遗物，150 金。效果：**战斗奖励掉落的卡牌现在会包括无色牌和其他颜色的牌**（中文维基）。本职业牌仍可能出现，但概率被大幅稀释。
-
-官方 wiki 明确：
-
-- **受影响**：所有未指定颜色的卡牌奖励 —— 普通/精英/Boss 战后奖励、捕梦网（Dream Catcher）、小屋（Tiny House）、祈祷轮（Prayer Wheel）、星盘（Orrery）。
-- **不受影响**：感官之石（指定无色）、异族影响、发现（Discovery）、工具箱（Toolbox）、尼利的宝典、攻击/技能/能力药水、图书馆事件、商人出售的牌。
-- 副作用：非故障机器人角色每场战斗开始获得 1 个充能球槽（Weekly Patch 43/47：仅当最大充能球为 0 且不是故障机器人时设为 1）。
-
-### 9.2 本项目模拟器：**没有屏蔽，完整实现，范围与官方一致**
-
-| 位置 | 内容 |
-|---|---|
-| `sim/include/constants/Relics.h:181` | `PRISMATIC_SHARD` 在遗物枚举中 |
-| `sim/include/constants/RelicPools.h`（四个角色的 `shopRelicPool`） | 均包含 `PRISMATIC_SHARD` → 静默的商店里能刷出来 |
-| `sim/src/game/GameContext.cpp:1494` | 拾取时 case 为空，注释说明充能球槽在 `BattleContext::init` 设置 |
-| `sim/src/combat/BattleContext.cpp:78` | `orbSlots = DEFECT ? 3 : (hasRelic(PRISMATIC_SHARD) ? 1 : 0)` —— 与官方一致 |
-| `sim/src/game/GameContext.cpp:1884` | `createCardReward()` 内：`if (hasRelic(PRISMATIC_SHARD)) id = getAnyColorCard(cardRng, rarity); else id = getRandomClassCardOfRarity(...)`，带去重循环 |
-| `sim/src/game/Game.cpp:133` | `getAnyColorCard()` 用 `AnyColorTypeCardPool`（common 76 / uncommon 160 / rare 84），**包含全部四个职业的牌** |
-| `sim/include/constants/RelicPotionFacts.h:171` | 遗物 facts 行存在 |
-
-**范围核对**：`createCardReward()` 的调用点覆盖 MONSTER / ELITE / BOSS / EVENT / REST（`:3893` 是捕梦网）、星盘（`:1398`）、Calling Bell（`:1416`）等；商店卡牌走 `sim/src/game/Shop.cpp`（**不查该遗物**，正确）；发现（Discovery）在 `BattleContext` 战斗侧（不查，正确）；感官之石在 `GameContext.cpp:3385` 有独立分支（不查，正确）。**与官方 wiki 的受影响/不受影响清单一致。**
-
-### 9.3 实证确认（14.4 万局归档）
-
-`runs/amd_final/episodes.jsonl`（144,634 局，静默 A0）的 `card_offers` 中出现大量异色卡：Defragment 43、Vault 34、Fusion 46、Blizzard 71、Brilliance 12 —— 都是别的职业的牌出现在静默的奖励里，**证明棱镜碎片在训练中确实生效**。
-
-### 9.4 顺带核查并排除的两个疑点
-
-- **卡池末位卡是否被 `random(poolSize-1)` 排除**：怀疑过 `Random::random(range)` 是 `[0, range)` 会让每组最后一张永远抽不到。实测 Silent 三档末位卡 `Flying Knee` 122,627 / `Predator` 44,767 / `Alchemize` 20,240 次，与邻位（`Dodge and Roll` 123,942 / `Distraction` 45,047 / `Malaise` 20,581）同量级；AnyColor 池末位 `Wild Strike` 135 / `Wreath of Flame` 52 也都出现。**假设证伪，无 off-by-one。**（`Random.h:155` 的 `random(int32_t range)` 重载与 `:165` 的 `random(int64_t range)` 语义不同，实测前者为闭区间。）
-- `All Out Attack` 计数为 0 是查错了名字：常量表里是 `All-Out Attack`（连字符），不是缺失。
-
-### 9.5 对训练的实际影响
-
-1. **没有屏蔽 ⇒ 训练分布里已经包含"静默 + 异色卡"的对局**，这是真实游戏内容。屏蔽反而会让评估与真机不一致（`replay --game` 要求 sim 与真机一致）。
-2. **对静默是双刃**：官方 wiki 的 anti-synergy 明确说，奖励池稀释后"显著更难找到特定牌或支撑本职业的协同"（毒/小刀）。带棱镜碎片的静默局在构筑上更依赖通用强卡而非静默专属流派。
-3. **它正是无限组合的入口**：wiki 说棱镜碎片"允许玩家用多个职业的牌组成正常情况下不可能的强力组合"，点名 Juggernaut + After Image、Master Reality + Dual Wield / Nightmare / Shiv 等跨职业协同。对静默尤其相关的是 **After Image + 大量 0 费牌**、**Master Reality 升级小刀**。**第 8 节的"无限"与本节的棱镜碎片在这里合流：棱镜碎片会把跨职业无限/半无限引擎带进静默的牌池。**
-4. **策略侧是否接得住**：`agent.py` 的卡牌 embedding + `N.CARD_FACTS` 覆盖全部 371 张卡（`len(N.CARD_NAMES)==371`），异色卡在表示上没有被排除。**但策略在静默对局里几乎没见过它们** —— 14.4 万局里 Defragment 只出现 43 次。这是典型的**分布外（OOD）输入**：一旦某局买了棱镜碎片，奖励界面会连续出现它没学过的牌，而选牌错误会直接毁掉那一局。
-5. **充能球槽**：静默拿到棱镜碎片后每战 1 个充能球槽，`class` 观测块里 orb 相关列对所有角色都存在（`env.md`），观测上接得住。
-
-### 9.6 建议
-
-- **不要屏蔽**。会让 sim 与真机不一致（违反约束 2 的真机回放回归前提），也丢掉一个真实的构筑分支。
-- **要加的是可观测性**：把"本局是否持有棱镜碎片"和"异色卡在奖励里出现的比例"做成训练/评估指标。`relics_gained` 与 `card_offers` 已在 episode log 里，是纯统计工作。
-- **要单独看这一子集的胜率**：带棱镜碎片的静默局单独统计 floor/胜率。若显著低于基线，说明是策略在 OOD 选牌上崩，而不是整体能力不足——这会污染整体评估结论。
-- **人类数据侧**：`data/sts_human/A20runs.json` 的 1,557 局静默人类对局里带棱镜碎片的局是极少数，所以人类 BC 的选牌监督对异色卡几乎没有覆盖。**这是"人类 BC 天然残缺"的又一处具体来源**，与 1.16 的"人类数据没有战斗动作"是同一类问题。
+- [长战斗、循环与截断](long_fights_and_truncation_2026-12-07.md)：机制、历史长战斗数据、截断语义与监控建议。
+- [棱镜碎片核查](prismatic_shard_audit_2026-12-07.md)：官方效果、模拟器实现、归档证据与训练建议。
