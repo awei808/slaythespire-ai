@@ -96,6 +96,8 @@ def evaluate(agent, name, step, ascensions, modes, seeds, chunk, device, amp, co
                             raise RuntimeError(f"slot {slot}: env seed {seed} != requested {part[slot]}")
                         path = ep.get("path") or []
                         fight_turns = [int(f.get("turns") or 0) for f in path if f.get("fought")]
+                        picked = sum(1 for o in ep.get("card_offers", ()) if o.get("picked") is not None)
+                        offers = len(ep.get("card_offers", ()))
                         row = {"step": int(step), "asc": int(asc), "mode": mode, "model": name,
                                "seed": seed, "seed_string": seed_string(seed),
                                "floor": int(ep["floor"]), "won": bool(ep["won"]), "act": int(ep["act"]),
@@ -108,8 +110,8 @@ def evaluate(agent, name, step, ascensions, modes, seeds, chunk, device, amp, co
                                "upgrades": len(ep.get("upgrades", ())),
                                "deck": len(ep.get("deck", ())),
                                "relics": len(ep.get("relics", ())),
-                               "picked": sum(1 for o in ep.get("card_offers", ()) if o.get("picked") is not None),
-                               "offers": len(ep.get("card_offers", ())),
+                               "picked": picked, "offers": offers,
+                               "skip": (1.0 - picked / offers) if offers else None,
                                "prismatic": any("Prismatic" in str(r) for r in ep.get("relics", ())),
                                "death": ep.get("death")}
                         f.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")

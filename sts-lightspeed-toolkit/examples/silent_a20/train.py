@@ -77,6 +77,9 @@ def ep_scalars(eps):
     act = np.array([e["act"] for e in eps])
     won = np.array([e["won"] for e in eps], bool)
     offers = [o["picked"] is not None for e in eps for o in e["card_offers"]]
+    per_offers = [len(e.get("card_offers", ())) for e in eps]
+    per_picks = [sum(1 for o in e.get("card_offers", ()) if o["picked"] is not None) for e in eps]
+    per_skip = [1.0 - p / o for o, p in zip(per_offers, per_picks) if o > 0]
     turns = [int(f.get("turns") or 0) for e in eps for f in e.get("path", ()) if f.get("fought")]
     long_fights = [sum(1 for f in e.get("path", ()) if f.get("fought") and int(f.get("turns") or 0) >= 30)
                    for e in eps]
@@ -88,6 +91,10 @@ def ep_scalars(eps):
             "turns_max": int(max(turns)) if turns else 0,
             "long_fights": float(np.mean(long_fights)) if long_fights else 0.0,
             "picked": float(np.sum(offers) / len(eps)), "skip": float(1 - np.mean(offers)) if offers else 0.0,
+            "picked_mean": float(np.mean(per_picks)), "picked_min": int(min(per_picks)), "picked_max": int(max(per_picks)),
+            "skip_mean": float(np.mean(per_skip)) if per_skip else 0.0,
+            "skip_min": float(min(per_skip)) if per_skip else 0.0,
+            "skip_max": float(max(per_skip)) if per_skip else 0.0,
             "upgrades": float(np.mean([len(e.get("upgrades", [])) for e in eps])),
             "removed": float(np.mean([len(e.get("cards_removed", [])) for e in eps])),
             "deck": float(np.mean([len(e.get("deck", [])) for e in eps]))}
@@ -395,7 +402,7 @@ def main():
             if it % log_every == 0:
                 print(f"{step / 1e6:8.1f}M  {row['sps']:>6,.0f}/s  rollout {row['rollout_s']:5.1f}s  update "
                       f"{row['update_s']:6.1f}s  floor {row.get('train_floor', 0):4.1f}  win {row.get('train_win', 0):5.1%}  "
-                      f"len {row.get('train_length', 0):5.0f}  ent {m[2]:.2f}  kl {m[3]:.4f}  clip {m[4]:4.1%}  vl {m[1]:.3f}"
+                      f"len {row.get('train_length', 0):5.0f}  skip {row.get('train_skip_mean', 0):.0%}  ent {m[2]:.2f}  kl {m[3]:.4f}  clip {m[4]:4.1%}  vl {m[1]:.3f}"
                       f"  forks {forks / T:5.1f}/tick  cohort {row['cohort']:5.1%}  shared {shared:5.1%}"
                       f"  {m[5]:.0f} tok/sample  micro >= {int(m[6])}  peak {row.get('peak_gb', 0):.2f} GB"
                       + (f"  forks/fight normal {row['forks_per_fight'][1]:.1f} elite {row['forks_per_fight'][2]:.1f} "
@@ -412,8 +419,8 @@ def main():
                         log({"step": step, "eval": mode, "asc": ea, **e})
                         print(f"{step / 1e6:8.1f}M  A{ea} eval {mode:8s} floor {e['floor']:5.2f} +-{e['floor_sd']:4.1f} "
                               f"(max {e['floor_max']:2d})  win {e['win']:5.1%}  heart {e['heart']:5.1%}  act {e['act']:.2f}"
-                              f"  return {e['return']:.2f}  len {e['length']:.0f}  picked {e['picked']:.1f}/run"
-                              f"  skip {e['skip']:.0%}  upg {e['upgrades']:.1f}  deck {e['deck']:.1f}"
+                              f"  return {e['return']:.2f}  len {e['length']:.0f}  picked {e['picked_mean']:.1f}/run [{e['picked_min']}-{e['picked_max']}]"
+                              f"  skip {e['skip_mean']:.0%} [{e['skip_min']:.0%}-{e['skip_max']:.0%}]  upg {e['upgrades']:.1f}  deck {e['deck']:.1f}"
                               f"  trunc {e['truncated']:.1%}  turns {e['turns_mean']:.1f}/{e['turns_max']}"
                               f"  long {e['long_fights']:.2f}", flush=True)
                 next_eval += a.eval_every
