@@ -431,8 +431,19 @@ python examples/silent_a20/train.py \
 - **瓶颈**：update 占 83%；3 epochs × 16 minibatch × 8 micro ≈ 384 次 forward/backward，48 次 clip+AdamW。模型主计算是 4 层 d256 Transformer（compact 约 45–60 token，FFN 1024）；`pi` 的 146 维线性很小。`PlayHead`/`PotionHead` 的 eager 路径只算合法动作，静态图路径固定算 play 50/potion 30 槽位（图路径的固定浪费，但相对 Transformer 小）。Graphs 已覆盖模型 fwd+bwd；图外是 PPO loss/ratio/clip/value/entropy/BC prior、`clip_grad_norm_`、AdamW 和索引，384 个小 micro 的 Python/逐算子开销是主项。rollout 4.7 s 里模拟器只占 ~0.06 s，其余是单线程 Python、numpy、分叉和 64 次 GPU 同步。24 GB 显存/带宽/PCIe 都不是瓶颈；**8 GB 上显存才是限制**（图池 OOM → micro 256 → 403）。
 - **推荐命令**：`--compact --micro 1024 --token-budget 98304 --mem-cap 0.9`，保持 Graphs 默认开启；不要 micro 2048/4096。完整命令与产物见 `audit/ucloud_4090_benchmark_2026-12-09.md`。
 
+### 1.24 RTX 3080 Ti 100M：训练结果、BC prior 复评与速度修正（2026-12-10）
+
+- **平台/配置**：RTX 3080 Ti 12 GB、Xeon Gold 6248R 6C/12T、31 GB；torch 2.9.1+cu128；下一架构全功能（`--modifier --bc-prior 0.05 --w-every 4`），A20，2048×64=131,072 步/iteration，`--compact --no-graphs --micro 2048 --token-budget 196608 --mem-cap 0.9`。实际在 1,703,936 步出现 `OOM: micro 2048 -> 1024`，此后 751/763 个 iteration 都是 micro 1024。
+- **完成度**：**100,007,936 步**（2026-12-09 21:22 → 2026-12-10 约 08:24），纯训练 **38,696.5 s = 10 h 45 m**，平均 **2,584.4 步/秒**；update 44.3 s（87.3%）、rollout 6.4 s（12.7%）、峰值 **9.02 GB**。首 10M 2,632 → 末 10M 2,480（−5.8%，局变长）。**之前 4-iteration 的 2,943 步/秒没有持续，100M 必须按 10.7–11 h 估算。**
+- **与 4090**：3080 Ti 实际是 4090 全功能 4,653.1 步/秒的 **55.5%**（慢 1.80×）；update 44.3 vs 23.6 s（1.88×），rollout 6.4 vs 4.7 s（1.36×）。3080 Ti 采样时 GPU 平均 75.6%/257 W、进程 CPU 约 193%、系统 CPU 10.2%，不是 CPU/模拟器瓶颈；12 GB 显存迫使 no-graphs + micro 1024 是主要限制。
+- **能力（raw 200 seeds，不加 BC prior）**：A0 greedy **31.39** ± 9.26（max 51）、sampled **28.66** ± 8.13（max 51）；A0 400 局有 **2 局过 act3**（两个不同 seed，greedy/sampled 各 1），未到心脏。A20 greedy **18.29** ± 7.44（max 48）、sampled **17.23** ± 7.66（max 50），**0 胜**；A20 约 54% 死 act1、45% 死 act2，只有约 2% 到 act3。
+- **BC prior 负作用**：同一权重、同 100 seeds，训练协议（β=0.05）为 A0 27.84/26.91、A20 14.44/13.24；raw 为 A0 31.12/28.91、A20 17.60/17.00，高 2.0–3.8 层。本地同协议 greedy 复评 A0 28.02、A20 14.32，与云端最终评估对齐，说明差异来自 prior，不是评测噪声。**建议 β 0.01–0.02 或 50M 后退火到 0 做 A/B，评估同时报 raw/prior。**
+- **A20 平台**：训练协议 greedy 13.58（50M）→ 14.44（100M），sampled 11.80 → 13.24；继续堆步数收益很小。下一步优先 act1 精英/Boss（Lagavulin、Gremlin Nob、Three Sentries、Hexaghost、Slime Boss）和 act2 前段战斗专项。
+- **产物/检查点**：`runs/silent_a20_next_3080ti/weights.pt`（step 100,007,936、asc 20、modifier=True，MD5 `438f112c154c7328b3f8117ce30ade87`）、`train_state.pt`、`log.jsonl`、`console.log`；本地 200-seed 评估在 `runs/eval_3080ti_100m/`。1M 存盘和最终 `w0100M.pt` 正常，但 `--milestone-every 10M` 因 `step % 10M == 0` 永不命中而没有 10M–90M milestone；下次长训前应改成跨边界判断。最终 `weights.pt` 已按用户要求用 `git add -f` 纳入仓库（`runs/` 仍被 gitignore）。详见 `audit/3080ti_100m_training_2026-12-10.md`。
+
 ## 2. 当前状态
 - **UCloud 4090 基准（2026-12-09）**：全功能（modifier + BC prior + W）4 轮平均 **4,653.1 步/秒**、update 23.59 s、rollout 4.73 s、峰值 4.96 GB；原版新模型 Graphs micro 1024 为 **5,105.9 步/秒**。100M 全功能纯训练约 6.0 h，加评估约 7–8 h。**2,511/2,605 是旧架构 4060 记录；当前新架构 4060 单 iteration 为 403.5 步/秒（Graphs OOM→eager micro 256），三者不可直接比。** 详见 1.23 与 `audit/ucloud_4090_benchmark_2026-12-09.md`。
+- **3080 Ti 100M 已完成（2026-12-10）**：**100,007,936 步**，纯训练 10 h 45 m，平均 **2,584.4 步/秒**；micro 2048 在 1.7M 步 OOM 后降到 1024，2,943 的 4-it 基准未持续。raw 200 seeds：A0 **31.39/28.66**（400 局 2 局过 act3），A20 **18.29/17.23**（0 胜）；训练协议 BC prior 0.05 为 A0 27.84/26.91、A20 14.44/13.24，**raw 高 2–4 层，BC prior 是当前明确负向因素**。最终权重/日志在 `runs/silent_a20_next_3080ti/`，报告见 `audit/3080ti_100m_training_2026-12-10.md`；详见 1.24。
 - **下一架构已落地（2026-12-08）**：敌人整体 ×5/6 的每局 `modifier`（40%→20% 退火、评估 vanilla）、draw pile 逐牌 token（dense 194）、宏观 W 读出（辅助 MSE，body detach）、人类 OOC 软先验（card+campfire，`beta*log p`，无硬 mask）均已实现并通过 `architecture_check` / `compact_check` / `static_check` / `fork_check` / `combat_check`；`train.py --smoke --modifier --bc-prior 0.05 --w-every 1` 跑通。旧权重不兼容新 token 布局，需从零训练。审查后修了派生数值二次缩放、modifier 局归档/统计污染和 SURROUNDED 意图差 1；详见 1.22。
 - **P1 热启动（2026-12-08）**：60M pre-P1 权重已用 `tools/p1_warmstart.py` 转成 P1（新列/Adam 补零，起点与 60M 等价），AMD 续到 71,696,384（+10.09M）；1k greedy P1-init **18.40**、P1-1M **18.61**（+0.21，p=0.40）、P1-10M **18.67**（+0.27，CI −0.22..+0.76，p=0.059；act2 +0.54，p=0.019；act1 平），0 胜。action 列权重确实在长（0.0048→0.0182），但整体没过 +0.5 gate；**P1 当前 4 个特征不支撑继续长训**。详见 1.21。
 - **P1 与 AMD P2-lite（2026-12-08）**：P1 引擎 per-action 特征已提交（`1328548`：OBS 1961/v4、10×5×4 块、PlayHead +4 零初始化），旧 checkpoint 不兼容、尚未长训；同时修了 compact 路径的 relic/choice 截断和 CUDA 图共享池导致的 NaN。AMD 新实例上从 50M 续训 1M 的 A/B：50M 1k 18.26、baseline 18.66、P2-lite 18.81，**P2-lite 相对 baseline 仅 +0.14（CI −0.27..+0.55，p=0.57）无增益**，两者都 0 胜；+0.4–0.55 层来自继续训练（act1 为主）。详见 1.20。
@@ -458,7 +469,8 @@ python examples/silent_a20/train.py \
 
 ## 3. 下一步
 
-- **UCloud 4090 100M 训练（待启动）**：环境/数据已就绪；推荐 `--modifier --bc-prior 0.05 --w-every 4 --compact --micro 1024 --token-budget 98304 --mem-cap 0.9`，保持 Graphs 默认开启，输出 `runs/silent_a20_next`。全功能 4 轮 4,653.1 步/秒，100M 约 6 h（含评估 7–8 h）。完整命令见 `audit/ucloud_4090_benchmark_2026-12-09.md` 第 6 节。
+- **3080 Ti 100M 已完成，下一步不是继续堆步数**：raw 200 seeds A0 31.4/28.7（2/400 过 act3）、A20 18.3/17.2（0 胜）；BC prior 0.05 反而是净负（A20 14.4/13.2）。优先做 **BC prior β 0.01–0.02 / 50M 后退火到 0 的 A/B**，以及 act1 精英/Boss（Lagavulin、Gremlin Nob、Three Sentries、Hexaghost、Slime Boss）+ act2 前段的战斗专项；评估固定同时报 raw/prior。详见 1.24 与 `audit/3080ti_100m_training_2026-12-10.md`。
+- **UCloud 4090 100M（可选，尚未启动）**：环境/数据已就绪；若启动，推荐 `--modifier --bc-prior 0.05 --w-every 4 --compact --micro 1024 --token-budget 98304 --mem-cap 0.9`，保持 Graphs 默认开启，输出 `runs/silent_a20_next`。全功能 4 轮 4,653.1 步/秒，100M 约 6 h（含评估 7–8 h）。完整命令见 `audit/ucloud_4090_benchmark_2026-12-09.md` 第 6 节。
 - **P2 EMA / P4 战斗可学习性（P1 之后）**：P1 集成未过 gate，P3 蒸馏跳过。下一步先做零训练的 EMA（同一 1,000 种子协议对比 single/3M/6M），再做战斗场景的 learnability 加权（`p(1-p)^3` 或按 encounter/act 分层）并重点补 act1 精英/Boss；两个候选都必须先过 1,000 局 gate，胜者再用 seed-base 10777 的 confirmation pool 复核。search 仍因 public-info determinization / C++ 改造和 replay/fork fidelity 排在后面。详见 1.19。
 - **AMD 60M 已完成，0 eval 胜但归档有 2 个唯一胜局 + 1 个心脏失败**：下一步优先用 `runs/amd_final/wins/`、`act4.jsonl`、`top50.jsonl` 做自模仿/行为克隆和后期课程，而不是直接切 A20；固定 eval 200 局对 ~0.001–0.005% 的胜率样本太小。详见 1.15。
 1. **本机 A0 阶段已完成（30M），但胜率未达标，暂不切 A20**：最终评估 A0/A20 均 0 胜，未满足“胜率高了切 A20”；A20 热启动命令保留如下，等 A0 胜率或 AMD 60M 对照有结论后再执行：
@@ -493,6 +505,8 @@ python examples/silent_a20/train.py \
 | 静态路径检查 | `sts-lightspeed-toolkit/verify/static_check.py` |
 | Linux 验证包 | `pack/sts_linux_check.tar.gz`（`bash sts_linux_check/linux_check.sh [--with-torch]`） |
 | UCloud 4090 环境/基准 | `audit/ucloud_4090_benchmark_2026-12-09.md` |
+| 3080 Ti 100M 报告 | `audit/3080ti_100m_training_2026-12-10.md` |
+| 3080 Ti 100M 最终权重/日志 | `sts-lightspeed-toolkit/runs/silent_a20_next_3080ti/`（`weights.pt` 已纳入 git；`train_state.pt`/日志本地保留） |
 | CUDA 图管理器 | `sts-lightspeed-toolkit/examples/silent_a20/graphs.py` |
 | 第一次尝试（完整 token 路径，已停） | `sts-lightspeed-toolkit/runs/silent_a20_tree_k4_attempt1_dense/` |
 | 本机 A0 训练（已完成 30M） | `sts-lightspeed-toolkit/runs/silent_a0/`（`train.log`、`log.jsonl`、`weights.pt`、`milestones/`） |
