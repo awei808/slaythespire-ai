@@ -15,6 +15,7 @@ Writes ``<out>/eval_seeds.jsonl`` (one row per model/asc/mode/seed) and ``<out>/
 ``tools/paired_eval.py``.
 """
 import argparse
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -129,6 +130,9 @@ def main():
     ap.add_argument("--modes", default="greedy,sampled", help="comma-separated: greedy,sampled")
     ap.add_argument("--seeds", type=int, default=1000)
     ap.add_argument("--seed-base", type=int, default=777)
+    ap.add_argument("--seed-file", default=None,
+                    help="explicit seed list (one unsigned 64-bit integer per line, # comments, or a JSON list); "
+                         "overrides --seed-base/--seeds. Use this to evaluate the B/D full-run seed sets.")
     ap.add_argument("--chunk", type=int, default=100)
     ap.add_argument("--max-steps", type=int, default=5000)
     ap.add_argument("--out", default="runs/eval")
@@ -159,16 +163,46 @@ def main():
     modes = [x.strip() for x in a.modes.split(",") if x.strip()]
     if not modes or any(m not in ("greedy", "sampled") for m in modes):
         ap.error("--modes must be greedy and/or sampled")
-    if a.seeds <= 0 or a.chunk <= 0:
-        ap.error("--seeds and --chunk must be positive")
-    seeds = [run_seed(a.seed_base, i) for i in range(a.seeds)]
+    if a.chunk <= 0:
+        ap.error("--chunk must be positive")
+    seed_file = Path(a.seed_file).resolve() if a.seed_file else None
+    if seed_file is not None:
+        if not seed_file.is_file():
+            ap.error(f"--seed-file: no such file: {seed_file}")
+        raw = seed_file.read_bytes()
+        text = raw.decode("utf-8")
+        if text.lstrip().startswith("["):
+            seeds = [int(x) for x in json.loads(text)]
+        else:
+            seeds = []
+            for n, line in enumerate(text.splitlines(), 1):
+                line = line.split("#", 1)[0].strip()
+                if not line:
+                    continue
+                try:
+                    seeds.append(int(line))
+                except ValueError as e:
+                    ap.error(f"--seed-file: {seed_file}:{n}: not an integer seed: {line!r}")
+        bad = [s for s in seeds if not 0 <= s <= (1 << 64) - 1]
+        if bad:
+            ap.error(f"--seed-file: {len(bad)} seed(s) outside 0..2^64-1, first {bad[0]}")
+        if not seeds:
+            ap.error(f"--seed-file: no seeds: {seed_file}")
+        seed_meta = {"path": str(seed_file), "count": len(seeds),
+                     "sha256": hashlib.sha256(raw).hexdigest()}
+    else:
+        if a.seeds <= 0:
+            ap.error("--seeds must be positive")
+        seeds = [run_seed(a.seed_base, i) for i in range(a.seeds)]
+        seed_meta = {"seed_base": a.seed_base, "count": len(seeds)}
 
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     meta = {"weights": [str(p) for p in paths], "name": name, "step": step, "ascensions": ascensions,
-            "modes": modes, "seeds": a.seeds, "seed_base": a.seed_base, "chunk": a.chunk,
-            "torch_seed": a.torch_seed, "max_steps": a.max_steps, "compact": not a.no_compact,
-            "amp": not a.no_amp, "first_seed": seed_string(seeds[0]), "last_seed": seed_string(seeds[-1])}
+            "modes": modes, "seeds": len(seeds), "seed_base": (None if seed_file is not None else a.seed_base), "chunk": a.chunk,
+            "seed_file": seed_meta, "torch_seed": a.torch_seed, "max_steps": a.max_steps,
+            "compact": not a.no_compact, "amp": not a.no_amp,
+            "first_seed": seed_string(seeds[0]), "last_seed": seed_string(seeds[-1])}
     (out / "meta.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
     written = evaluate(agent, name, step, ascensions, modes, seeds, a.chunk, device, not a.no_amp,
                        not a.no_compact, out / "eval_seeds.jsonl", a.torch_seed, a.max_steps)

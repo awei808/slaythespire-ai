@@ -94,6 +94,14 @@ python verify/combat_check.py D:/slaythespire-ai/data/sts_human/ai_fights_cards_
 - `tools/build_fullrun_seed_file.py`：B/D 整局 seed 文件（B 14,674、D 1,599；B∩D=0；777 排除；B-only 约 2.3M 步）。
 - **旧 combat checkpoint 不兼容**：`runs/silent_a20_combat_ai_*` 是旧 obs（1761/299 tensors）；merge 工具会拒绝，必须从 46M 当前模型重新做 combat 专训。
 
+### 2.8 B/D 整局测评
+
+- `eval.py` 已支持 `--seed-file`（文本/JSON，覆盖 `--seed-base/--seeds`），meta 记录文件 SHA-256。
+- B 有 14,674 个 seed，整份评为 1 万局级太贵；先固定抽 1,000 个 B seed 做战斗专训前后 paired 对比，D 用 1,599 个 test seed（可再抽 1,000）。固定 777 eval 池仍单独跑，绝不进 B/D。
+- 示例（B 子集需先生成，例如固定 seed 0 抽 1,000 行）：
+  `python examples/silent_a20/eval.py --weights <run>/weights.pt --name <name> --ascensions 20 --modes greedy --seed-file ../data/sts_human/fullrun_seeds_train_1k.txt --out runs/eval_B1k`
+  `python examples/silent_a20/eval.py --weights <run>/weights.pt --name <name> --ascensions 20 --modes greedy --seed-file ../data/sts_human/fullrun_seeds_heldout.txt --out runs/eval_D`
+
 ## 旧种子整局再训练（training-set 曲线）
 
 - 在 **B = 战斗专训种子 + 一部分以前用过但未进专训的种子**（`fullrun_seeds_train.txt`，14,674）上，从战斗专训权重做整局 PPO；同一批 B 上 paired 比较战斗专训前后的 floor。B-only 预算约 **2.3M 步**；5M 需 `--cycle-to` 重复 seed 或接受回落到未指定 seed。
