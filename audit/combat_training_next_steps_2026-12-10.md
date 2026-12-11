@@ -35,9 +35,9 @@
 python examples/silent_a20/ai_fights.py \
   --episodes runs/silent_a20_next_3080ti_cards_50m/episodes.jsonl \
   --human D:/slaythespire-ai/data/sts_human/A20runs.json \
-  --out D:/slaythespire-ai/data/sts_human/ai_fights_cards_46m.jsonl
+  --out D:/slaythespire-ai/data/sts_human/ai_fights_cards_46m_full.jsonl
 
-python verify/combat_check.py D:/slaythespire-ai/data/sts_human/ai_fights_cards_46m.jsonl
+python verify/combat_check.py D:/slaythespire-ai/data/sts_human/ai_fights_cards_46m_full.jsonl
 ```
 
 先报告样本总数以及按 act、普通/精英/Boss、encounter 和 run 的数量；确认 act1 精英、act1 Boss、act2 前段都够覆盖。当前生成器不做场景加权，训练端按输入行顺序循环；若检查发现稀有关键战斗样本不足或分布失衡，先做数据重采样/分层能力，再开长训。保留现有 `ai_fights_a20.jsonl`，不要覆盖旧实验数据。
@@ -58,9 +58,45 @@ python verify/combat_check.py D:/slaythespire-ai/data/sts_human/ai_fights_cards_
 
 若 held-out 单场指标改善、全局表现不动或变差，停止扩大预算，检查训练场景与实际策略分布之间的差异。全局 checkpoint 另存，禁止覆盖主模型和原始训练产物。
 
+**切分必须按 `run_seed` 组，不能按 episode index/run。** 46M 归档有树分叉：同一原始 `seed` 会对应多个 episode（`run` 不同），按 run 切会让同一个 seed 同时出现在 train 与 test——当前按 run 的切分里 train∩test 有 2,861 个 ai run_seed 重叠。`tools/mix_combat_data.py` 必须加 `--group-by-seed`，切完校验 ai/human 的 `run_seeds` 在 train/val/test 两两无交集；否则“held-out 种子”和整局再训练的前后对比都作废。
+
+### 2.4 已生成的 46M 战斗数据（2026-12-10）
+
+- `data/sts_human/ai_fights_cards_46m_full.jsonl`：536,545 场、81,509 runs（uncapped；`--max-fights 120000` 的文件是 act1 偏置，不要用于混数据）。
+- `data/sts_human/combat_cards_46m_mix.jsonl`：66,055 场 = 52,844 AI + 13,211 人类（80/20），39,622 runs；按 **run_seed 组** 80/10/10 切分，train 52,635 / val 6,568 / test 6,852，run 不重叠，ai/human 的 run_seed 三分交集均为 0。
+- `data/sts_human/combat_cards_46m_split.json`：run 列表 + 每个 split 的 source/act/room/encounter 统计。
+- **覆盖偏差**：mix 的 act1 73.3%、act2 10.2%、act3 12.9%、act4 3.6%；AI 自身几乎到不了 act3（46M run act3 死亡 46、act3 AI 场景只有 178），所以 act3/4 实际由人类胜局场景主导，deck 强度偏高。act3/4 的 gate 要单列，不能把人类 deck 的结果当成模型 deck 的结果。
+
+### 2.5 46M 在 held-out mix 上的战斗基线（2026-12-11）
+
+- 46M checkpoint、seed-disjoint mix 的 test split **6,852 场**、greedy：`pass4` **0.455**；`hp_loss_abs` **15.94** vs 人类 **5.46**；`win` 0.815；`hp_frac` 0.238；药水 0.003/战。
+- 按 act 的 `pass4`：act1 **0.483**（13.48 vs 5.31）、act2 **0.338**（17.12 vs 5.20）、act3 **0.480**（18.91 vs 3.58）、act4 **0.207**（43.91 vs 15.46）。
+- 按房型：MONSTER **0.568**（8.37 vs 3.55）、ELITE **0.240**（27.89 vs 8.00）、BOSS **0.158**（40.22 vs 12.47）。
+- 旧 run 切分的 6,605 场基线是 0.466 / 15.69 / 5.73；新 seed-disjoint 集略难，以 0.455 为准。
+- 这说明 +4 门槛在 act1 精英/Boss 上差距很大；**Phase 0 的 0.5–1M 只做相对改善诊断，不要求立刻达到 70–80% pass4**；Phase 1（5M）再按 act×房型设门槛，精英/Boss 单列。
+- 复核命令（4060 上约 2m38s）：
+  `python examples/silent_a20/train_combat.py --data ../data/sts_human/combat_cards_46m_mix.jsonl --split-json ../data/sts_human/combat_cards_46m_split.json --load runs/silent_a20_next_3080ti_cards_50m/weights.pt --out runs/_eval_combat_46m --eval-only --device cuda`
+- `train_combat.py` 的旧默认 `--load runs/silent_a20_human/weights.pt` 与当前 obs 不兼容，已改为必填；所有新训练必须显式传 46M checkpoint。
+
+### 2.6 B/D 整局种子文件（2026-12-10）
+
+- `tools/build_fullrun_seed_file.py` 已生成：
+  - B：`data/sts_human/fullrun_seeds_train.txt`，**14,674** 个唯一 seed = train-AI 12,059 + train-human 1,065 + 旧 seed 1,550。
+  - D：`data/sts_human/fullrun_seeds_heldout.txt`，**1,599** 个 = test-AI 1,441 + test-human 158；B∩D=0，D 与 train/val 也无交集；777 eval seeds 已排除。
+- **B-only 预算约 2.325M 步**（14,674 × 平均局长 158.5）。5M 整局训练约需 3.15 万局，FIFO 池会在 ~2.33M 耗尽并回落到未指定 seed；若必须 5M，用 `build_fullrun_seed_file.py --cycle-to 34500`（显式重复 B，约 1.7×），否则按 **2.3M B-only** 规划并监控 `seed_pool_left`。
+- `--cycle-to` 默认关闭；不重复 seed 时文件是排序唯一的。
+
+### 2.7 工具就绪（2026-12-11）
+
+- `combat_env.py` / `train_combat.py`：+4 门槛奖励、绝对 HP / `human_hp_loss_abs` / `pass4`、按 act/room/encounter 汇总、逐场完整 held-out 评估、`--split-json`；默认 `--load` 已改为必填（旧 human 默认与当前 obs 不兼容）。
+- `bindings/sts_rl/vec.py` + `sim/bindings/sts_env.cpp`：显式 seed pool（FIFO、同 step 多 slot 按 slot 序、无 pool 保持旧行为、1/8 线程一致）；`train.py --seed-file` 支持文本/JSON、SHA 校验、`seed_state`/`seed_file` 存档、`--resume` 精确恢复 pool 游标与 fallback 序列；绑定已重编译并同步 `build/core/Release/`，replay `reproduces: yes`。
+- `tools/merge_combat_into_state.py`：把 combat `weights.pt` 的 agent 合并进 46M `train_state.pt`，保留 Adam/opt_w/step/resets/modifier/seed_state；严格检查模型配置、state-dict keys/shapes 和 optimizer；46M 自合并测试通过，`train.py --resume` 可加载。
+- `tools/build_fullrun_seed_file.py`：B/D 整局 seed 文件（B 14,674、D 1,599；B∩D=0；777 排除；B-only 约 2.3M 步）。
+- **旧 combat checkpoint 不兼容**：`runs/silent_a20_combat_ai_*` 是旧 obs（1761/299 tensors）；merge 工具会拒绝，必须从 46M 当前模型重新做 combat 专训。
+
 ## 旧种子整局再训练（training-set 曲线）
 
-- 在 **B = 战斗专训种子 + 一部分以前用过但未进专训的种子** 上，从战斗专训权重做整局 PPO；在同一批 B 上 paired 比较战斗专训前后的 floor。
+- 在 **B = 战斗专训种子 + 一部分以前用过但未进专训的种子**（`fullrun_seeds_train.txt`，14,674）上，从战斗专训权重做整局 PPO；同一批 B 上 paired 比较战斗专训前后的 floor。B-only 预算约 **2.3M 步**；5M 需 `--cycle-to` 重复 seed 或接受回落到未指定 seed。
 - B 是已见种子：这个前后对比只能回答“战斗专训在训练集上把 floor 推了多少”，不能当作泛化结论。
 - 必须同时留一组**从未用于任何训练**的 held-out D，并保持固定 eval 池 `run_seed(777, i)`/10777 完全不训练；只有 D/777 也提升，才算真实收益。
 - 若 B 涨、D/777 不涨，说明是记忆/过拟合：增加 held-out、模型场景和 RNG 覆盖，而不是继续加 B。

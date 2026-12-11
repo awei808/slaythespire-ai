@@ -1,6 +1,6 @@
 # 项目进度：静默猎手 A20 Transformer
 
-最后更新：2026-12-10
+最后更新：2026-12-11
 
 > 当前状态唯一入口。完整实验时间线见 [历史进度档案](audit/progress_history.md)；当前训练建议见 [A20 战斗专项方案](audit/combat_training_next_steps_2026-12-10.md)。
 
@@ -18,12 +18,13 @@
 3. 当前 HP 门槛为净 HP 损失不高于同 encounter/act 人类均值 + **4 HP/战**。药水不设门槛，只记录使用量；单场奖励仍保留小药水成本。
 4. 诊断通过后再安排 **5–10M 步**正式训练。A20 全局固定种子评估用于最终 gate；777/10777 与全新 held-out D 不得进入训练。翻旧种子做整局再训练只作为 training-set 曲线，不代表泛化。
 
-现有 `train_combat.py` 无 elite/Boss 加权或 act/encounter 分层；`--eval-only` 固定推进环境步数，未结束战斗不会进入汇总。评估闭环和场景覆盖未解决前，不把单场指标当最终效果。
+**战斗专项工具/数据已就绪（2026-12-11）**：`combat_env.py`/`train_combat.py` 已有绝对 HP、`pass4`、按 act/room/encounter 分组和逐场完整 held-out 评估（`--split-json`）；46M 场景库为 536,545 场，混数据 66,055 场（80/20，seed-disjoint，train/val/test seed 交集 0）。46M 在新 test 6,852 场的基线：`pass4 0.455`，act1 0.483 / act2 0.338 / act3 0.480 / act4 0.207；MONSTER 0.568 / ELITE 0.240 / BOSS 0.158，HP 损失 15.94 vs 人类 5.46。B/D 整局种子文件已生成：B 14,674（B-only 约 2.3M 步上限）、D 1,599；5M 需 `--cycle-to`。工具与数据细节见战斗专项方案 2.4–2.7。seed pool / `--seed-file` / 保留 Adam 的 merge 工具已通过端到端测试（绑定重编译、replay `reproduces: yes`）；旧 combat checkpoint 与当前 obs 不兼容，必须从 46M 重新做 combat 专训。仍有缺口：act/encounter 加权、药水/truncation 的完整报告；评估通过前不把单场指标当最终效果。
 
 ## 近期里程碑
 
 | 日期 | 结果 | 详细记录 |
 |---|---|---|
+| 2026-12-11 | 战斗 +4/pass4/完整评估、seed-disjoint 混数据、B/D 整局种子文件就绪；46M 基线 pass4 0.455 | [战斗专项方案](audit/combat_training_next_steps_2026-12-10.md) |
 | 2026-12-10 | 新默认配置 A20 run 停在 46.79M；最终可恢复 checkpoint 46.01M | [历史进度档案](audit/progress_history.md) |
 | 2026-12-10 | 3080 Ti 旧默认配置 100M run 作废 | [旧 run 报告](audit/3080ti_100m_training_2026-12-10.md) |
 | 2026-12-09 | UCloud 4090 全功能基准 4,653 步/秒 | [4090 基准](audit/ucloud_4090_benchmark_2026-12-09.md) |
