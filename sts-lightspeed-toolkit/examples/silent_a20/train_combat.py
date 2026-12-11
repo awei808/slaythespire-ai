@@ -1,11 +1,13 @@
 """PPO on single fights rebuilt from human A20 wins (see human_fights.py).
 
     python examples/silent_a20/train_combat.py --steps 5000000 --out runs/silent_a20_combat \
-        --load runs/silent_a20_human/weights.pt --eval-every 1000000
+        --load runs/silent_a20_next_3080ti_cards_50m/weights.pt --eval-every 1000000
 
 The policy is the same EmbedAgent as the full-run trainer.  A scenario starts at the human state immediately before
 the fight; the episode ends with the fight.  The reward compares the player's hp loss and potion use with the human
-record for that fight (human_fights.py), with a win/loss bonus and a small per-step cost.
+record for that fight (human_fights.py), with a win/loss bonus, a small per-step cost and a threshold penalty for
+absolute HP lost beyond ``human_hp_loss + --hp-margin`` (default 4).  Evaluation plays every scenario of the split to
+an end and reports one fight per scenario, including absolute HP loss and the pass4 fraction by act and encounter.
 """
 import argparse
 import json
@@ -39,6 +41,31 @@ def split_runs(rows, seed=0):
             [r for r in rows if int(r["run"]) in te])
 
 
+def split_from_file(rows, path):
+    """Use the train/val/test run ids recorded in a split file (``splits.<split>.runs``).
+
+    Every row must belong to exactly one split, so the three run sets are checked to be disjoint and to cover all
+    runs in ``rows`` (extra runs in the file are allowed, e.g. when rows were filtered before training).
+    """
+    x = json.load(open(path, encoding="utf-8"))
+    sp = x.get("splits", x)
+    try:
+        sets = {k: {int(r) for r in sp[k]["runs"]} for k in ("train", "val", "test")}
+    except (KeyError, TypeError) as e:
+        raise SystemExit(f"split file {path}: need splits.train/val/test.runs lists ({e!r})")
+    tr, va, te = sets["train"], sets["val"], sets["test"]
+    if (tr & va) or (tr & te) or (va & te):
+        raise SystemExit(f"split file {path}: train/val/test run sets overlap")
+    row_runs = {int(r["run"]) for r in rows}
+    missing = row_runs - (tr | va | te)
+    if missing:
+        raise SystemExit(f"split file {path}: {len(missing)} runs in the data are not in any split "
+                         f"(e.g. {sorted(missing)[:5]})")
+    return ([r for r in rows if int(r["run"]) in tr],
+            [r for r in rows if int(r["run"]) in va],
+            [r for r in rows if int(r["run"]) in te])
+
+
 def copies(rows, n):
     if n <= 1:
         return rows
@@ -52,24 +79,65 @@ def copies(rows, n):
 
 
 @torch.no_grad()
-def evaluate(agent, env, device, iters=30, greedy=True, compact=True):
+def evaluate(agent, env, device, greedy=True, compact=True, max_iters=0, log=print):
+    """Play every scenario in env.scenarios to the end and summarise one fight per scenario.
+
+    The batch has n slots, so a longer scenario list is installed in chunks of n: every slot starts on a different
+    scenario of the chunk, and the native env advances a slot to the next scenario when a fight ends.  A fight always
+    ends within max_steps, so one chunk needs at most max_steps steps for all of its scenarios to have a result;
+    ``max_iters`` can lower that (0 uses max_steps + 8), and scenarios left without a result are reported.
+    Repeated fights on the same scenario are dropped, so the summary weights every scenario once.
+    """
+    if not env.record:
+        raise ValueError("evaluate needs a CombatEnv(record=True)")
     env.metrics.clear()
-    for _ in range(iters):
-        obs = env.v.obs.copy()
-        o = torch.as_tensor(obs, device=device)
-        m = no_unpick(o, torch.as_tensor(env.v.mask, dtype=torch.bool, device=device))
-        with autocast(device, True):
-            dist, _ = agent.dist_value(o, m, keep=token_keep(obs) if compact else None)
-        act = dist.logits.argmax(-1) if greedy else dist.sample()
-        env.step(act.cpu().numpy())
-    return env.summary()
+    total = len(env.scenarios)
+    n = int(env.v.n)
+    cap = int(max_iters) if max_iters and max_iters > 0 else int(env.max_steps) + 8
+    covered, steps, fresh = set(), 0, 0
+    for start in range(0, total, n):
+        chunk = np.arange(start, min(start + n, total), dtype=np.int64)
+        env.install(chunk)
+        pending = set(int(i) for i in chunk)
+        for _ in range(cap):
+            obs = env.v.obs.copy()
+            o = torch.as_tensor(obs, device=device)
+            m = no_unpick(o, torch.as_tensor(env.v.mask, dtype=torch.bool, device=device))
+            with autocast(device, True):
+                dist, _ = agent.dist_value(o, m, keep=token_keep(obs) if compact else None)
+            act = dist.logits.argmax(-1) if greedy else dist.sample()
+            env.step(act.cpu().numpy())
+            steps += 1
+            covered.update(x[0] for x in env.metrics[fresh:])
+            fresh = len(env.metrics)
+            if pending <= covered:
+                break
+        missing = pending - covered
+        if missing:
+            log(f"eval: WARNING chunk {start // n}: {len(missing)}/{len(chunk)} scenarios have no result after "
+                f"{cap} steps: {sorted(missing)[:10]}")
+    seen, unique = set(), []
+    for x in env.metrics:
+        if x[0] not in seen:
+            seen.add(x[0])
+            unique.append(x)
+    env.metrics[:] = unique
+    missing = sorted(set(range(total)) - seen)
+    if missing:
+        log(f"eval: WARNING {len(missing)}/{total} scenarios missing from the summary: {missing[:10]}")
+    out = env.summary()
+    out.update({"scenarios": total, "missing": len(missing), "steps": steps,
+                "hp_margin": env.hp_margin, "hp_penalty": env.hp_penalty})
+    return out
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--data", default=str(HERE.parents[2] / "data" / "sts_human" / "fights_a20.jsonl"))
+    ap.add_argument("--split-json", default="",
+                    help="use splits.train/val/test.runs from this file instead of the seeded 80/10/10 split")
     ap.add_argument("--out", default=str(HERE.parents[1] / "runs" / "silent_a20_combat"))
-    ap.add_argument("--load", default=str(HERE.parents[1] / "runs" / "silent_a20_human" / "weights.pt"))
+    ap.add_argument("--load", default="", help="checkpoint to start from (required; the old human default is incompatible)")
     ap.add_argument("--steps", type=int, default=5_000_000)
     ap.add_argument("--n-envs", type=int, default=2048)
     ap.add_argument("--rollout", type=int, default=64)
@@ -86,17 +154,29 @@ def main():
     ap.add_argument("--seed-copies", type=int, default=2)
     ap.add_argument("--cost-weight", type=float, default=1.0)
     ap.add_argument("--win-bonus", type=float, default=1.0)
+    ap.add_argument("--potion-weight", type=float, default=0.2)
+    ap.add_argument("--hp-margin", type=float, default=4.0,
+                    help="free absolute HP loss above the human loss before the threshold penalty starts")
+    ap.add_argument("--hp-penalty", type=float, default=1.0,
+                    help="reward cost per max-hp fraction of HP lost beyond human_hp_loss + hp_margin")
     ap.add_argument("--eval-every", type=int, default=1_000_000)
-    ap.add_argument("--eval-iters", type=int, default=30)
+    ap.add_argument("--eval-iters", type=int, default=0,
+                    help="cap on steps per evaluation chunk (0: max_steps + 8, enough for every fight to end)")
     ap.add_argument("--save-every", type=int, default=1_000_000)
     ap.add_argument("--max-hours", type=float, default=0.0)
     ap.add_argument("--eval-only", action="store_true")
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     a = ap.parse_args()
+    if not a.load:
+        ap.error("--load is required, e.g. runs/silent_a20_next_3080ti_cards_50m/weights.pt")
 
     rows = load_scenarios(a.data)
-    tr, va, te = split_runs(rows)
-    print(f"scenarios {len(rows)} train {len(tr)} val {len(va)} test {len(te)}", flush=True)
+    if a.split_json:
+        tr, va, te = split_from_file(rows, a.split_json)
+    else:
+        tr, va, te = split_runs(rows)
+    print(f"scenarios {len(rows)} train {len(tr)} val {len(va)} test {len(te)}"
+          f"{' (split ' + a.split_json + ')' if a.split_json else ''}", flush=True)
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
     device = torch.device(a.device)
     ck = torch.load(a.load, map_location="cpu", weights_only=True)
@@ -107,17 +187,23 @@ def main():
 
     eval_rows = va if not a.eval_only else te
     eval_env = CombatEnv(copies(eval_rows, 1), n=512, threads=16, max_steps=200, record=True,
-                         cost_weight=a.cost_weight, win_bonus=a.win_bonus)
+                         cost_weight=a.cost_weight, potion_weight=a.potion_weight, win_bonus=a.win_bonus,
+                         hp_margin=a.hp_margin, hp_penalty=a.hp_penalty)
     if a.eval_only:
-        print("eval", evaluate(agent.eval() or agent, eval_env, device, iters=60, greedy=True), flush=True)
+        ev = evaluate(agent.eval() or agent, eval_env, device, max_iters=a.eval_iters)
+        print("eval", json.dumps(ev), flush=True)
         return
 
     train_env = CombatEnv(copies(tr, a.seed_copies), n=a.n_envs, threads=16, max_steps=200, record=False,
-                          cost_weight=a.cost_weight, win_bonus=a.win_bonus)
+                          cost_weight=a.cost_weight, potion_weight=a.potion_weight, win_bonus=a.win_bonus,
+                          hp_margin=a.hp_margin, hp_penalty=a.hp_penalty)
     T, n = a.rollout, a.n_envs
     ro = Rollout(T, n, device)
     opt = torch.optim.Adam(agent.parameters(), lr=a.lr, eps=1e-5)
-    tr_cfg = {"epochs": a.epochs, "minibatch": a.minibatch, "clip": a.clip, "vf": a.vf, "ent": a.ent}
+    tr_cfg = {"epochs": a.epochs, "minibatch": a.minibatch, "clip": a.clip, "vf": a.vf, "ent": a.ent,
+              "lr": a.lr, "gamma": a.gamma, "lam": a.lam,
+              "cost_weight": a.cost_weight, "win_bonus": a.win_bonus, "potion_weight": a.potion_weight,
+              "hp_margin": a.hp_margin, "hp_penalty": a.hp_penalty}
     logf = open(out / "log.jsonl", "a", buffering=1)
     step, it, t_start = 0, 0, time.perf_counter()
     next_eval, next_save = a.eval_every, a.save_every
@@ -169,7 +255,9 @@ def main():
                    "pg": m[0], "vl": m[1], "ent": m[2], "kl": m[3], "clipfrac": m[4],
                    "rew": float(ro.rew.mean()), "win": float(train_env.v.won.mean())}
             if step >= next_eval:
-                row["eval"] = evaluate(agent.eval() or agent, eval_env, device, iters=a.eval_iters, greedy=True)
+                row["eval"] = evaluate(agent.eval() or agent, eval_env, device, max_iters=a.eval_iters,
+                                       greedy=True)
+                print("eval", json.dumps(row["eval"]), flush=True)
                 next_eval += a.eval_every
             logf.write(json.dumps(row) + "\n")
             if step >= next_save:
