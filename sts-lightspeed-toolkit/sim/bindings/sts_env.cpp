@@ -206,7 +206,9 @@ std::vector<py::ssize_t> shape1(int n) { return {n}; }
 
 // A batch of envs stepped together. A slot that ends (game over, or max_steps env steps: truncated) keeps its last
 // observation in final_obs, is reset at once with the next seed of its own sequence (seed_i, seed_i + n, ...), and
-// its finished run is kept for pop_episodes(). Results do not depend on the thread count (one thread per slot per call).
+// its finished run is kept for pop_episodes(). A seed pool set with set_seed_pool() replaces that per-slot sequence for
+// automatic resets until it is exhausted (FIFO, in slot order when several slots end in the same step). Results do not
+// depend on the thread count (one thread per slot per call).
 struct VecEnv {
     int n, asc, threads;
     std::int64_t maxSteps;
@@ -218,6 +220,12 @@ struct VecEnv {
     std::vector<CharacterClass> chars;   // per slot, kept across that slot's resets
     std::vector<Env> envs;
     std::vector<std::uint64_t> nextSeed;
+    // Explicit training seeds (a full-run seed pool), consumed FIFO by automatic resets. When it is exhausted the old
+    // per-slot sequence nextSeed[i], nextSeed[i] + n, ... takes over again, so a VecEnv without a pool behaves exactly
+    // as before. reset() always uses the seeds passed to it, never the pool.
+    std::vector<std::uint64_t> seedPool;
+    std::size_t seedPoolPos = 0;
+    std::vector<char> endedNow;   // step(): slots that ended (only used while the pool still has seeds)
     std::vector<std::vector<Env>> finished;   // per slot, ended runs not yet popped
     py::array_t<float> obs, finalObs;
     py::array_t<std::uint8_t> mask, terminated, truncated, won;
@@ -287,6 +295,29 @@ struct VecEnv {
         modifierShare = std::max(0.0, std::min(1.0, share));
     }
 
+    // Replace the FIFO pool of seeds that automatic resets draw from. The next reset() still uses exactly the seeds it
+    // is given; only later auto-resets consume the pool.
+    void setSeedPool(const std::vector<std::uint64_t> &seeds) {
+        seedPool = seeds;
+        seedPoolPos = 0;
+    }
+
+    // What is left of the pool, and the per-slot fallback sequence (for saving an exact resume point).
+    std::vector<std::uint64_t> remainingSeedPool() const {
+        return {seedPool.begin() + static_cast<std::ptrdiff_t>(seedPoolPos), seedPool.end()};
+    }
+
+    std::size_t remainingSeedPoolSize() const { return seedPool.size() - seedPoolPos; }
+
+    std::vector<std::uint64_t> nextSeeds() const { return nextSeed; }
+
+    // Restore the per-slot fallback sequence saved with next_seeds() (a resume that starts its runs from the pool must
+    // not let reset() overwrite those counters with its own seeds).
+    void setNextSeeds(const std::vector<std::uint64_t> &seeds) {
+        if (static_cast<int>(seeds.size()) != n) throw std::invalid_argument("need one next seed per env");
+        nextSeed = seeds;
+    }
+
     void reset(const std::vector<std::uint64_t> &seeds) {
         if (static_cast<int>(seeds.size()) != n) throw std::invalid_argument("need one seed per env");
         combatMode = false;
@@ -310,6 +341,14 @@ struct VecEnv {
         const auto *a = actions.data();
         auto *term = terminated.mutable_data(), *trunc = truncated.mutable_data(), *w = won.mutable_data();
         int invalid = 0;
+        // With a pool, waits until the parallel pass has stepped every slot, then resets the ended slots in slot order:
+        // two slots that end in the same step draw seeds in a fixed order whatever the thread count. Without a pool the
+        // original in-loop reset stays as it was.
+        const bool usePool = seedPoolPos < seedPool.size();
+        if (usePool) {
+            if (endedNow.size() != static_cast<std::size_t>(n)) endedNow.assign(n, 0);
+            else std::fill(endedNow.begin(), endedNow.end(), 0);
+        }
         {
             py::gil_scoped_release nogil;
 #pragma omp parallel for num_threads(threads) schedule(static) reduction(+:invalid)
@@ -324,7 +363,9 @@ struct VecEnv {
                     e.observe(finalObs.mutable_data(i, 0));
                     e.episode.truncated = cut;
                     if (record) finished[i].push_back(e);   // nothing to report without the log
-                    if (combatMode) {
+                    if (usePool) {
+                        endedNow[i] = 1;                    // reset below, in slot order
+                    } else if (combatMode) {
                         startScenarioAt(i, (scenarioId[i] + 1) % static_cast<int>(scenarios.size()));
                     } else {
                         e.reset(nextSeed[i], asc, finalAct, chars[i], Env::randomStartCards(nextSeed[i], chars[i], startShare, startMax),
@@ -332,6 +373,23 @@ struct VecEnv {
                                 Env::randomModifier(nextSeed[i], modifierShare));
                         nextSeed[i] += n;
                     }
+                }
+                if (usePool && endedNow[i]) continue;
+                refresh(i);
+            }
+        }
+        if (usePool) {
+            for (int i = 0; i < n; ++i) {
+                if (!endedNow[i]) continue;
+                auto &e = envs[i];
+                if (combatMode) {
+                    startScenarioAt(i, (scenarioId[i] + 1) % static_cast<int>(scenarios.size()));
+                } else {
+                    const std::uint64_t s = seedPoolPos < seedPool.size() ? seedPool[seedPoolPos++] : nextSeed[i];
+                    e.reset(s, asc, finalAct, chars[i], Env::randomStartCards(s, chars[i], startShare, startMax),
+                            Env::randomStartThin(s, startShare, thinShare),
+                            Env::randomModifier(s, modifierShare));
+                    nextSeed[i] += n;
                 }
                 refresh(i);
             }
@@ -542,6 +600,12 @@ PYBIND11_MODULE(sts_env, m) {
              py::arg("characters") = py::none(), py::arg("start_share") = 0.0, py::arg("start_max") = 0, py::arg("thin_share") = 0.0,
              py::arg("modifier_share") = 0.0)
         .def("set_modifier_share", &VecEnv::setModifierShare, "anneal the share of new runs with enemies scaled by 5/6")
+        .def("set_seed_pool", &VecEnv::setSeedPool,
+             "replace the FIFO pool of seeds that automatic resets use (until empty; reset() keeps its own seeds)")
+        .def("seed_pool", &VecEnv::remainingSeedPool, "what is left of the seed pool")
+        .def("seed_pool_size", &VecEnv::remainingSeedPoolSize, "how many seeds are left in the pool")
+        .def("next_seeds", &VecEnv::nextSeeds, "per-slot seeds the automatic resets fall back to once the pool is empty")
+        .def("set_next_seeds", &VecEnv::setNextSeeds, "restore the per-slot fallback seeds (with next_seeds)")
         .def("reset", &VecEnv::reset)
         .def("set_combat_scenarios", &VecEnv::setCombatScenarios,
              "replace the batch with a list of combat scenarios; slots cycle through them")

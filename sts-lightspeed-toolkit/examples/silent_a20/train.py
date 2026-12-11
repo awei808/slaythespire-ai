@@ -8,6 +8,7 @@
         --init runs/silent_a0/weights.pt --out runs/silent_a20                      # A20, warm-started from A0
     python examples/silent_a20/train.py --selftest                                  # the pieces
     python examples/silent_a20/train.py --smoke                                     # a short run on small sizes
+    python examples/silent_a20/train.py --seed-file seeds.txt --out runs/seed_pool   # explicit training seeds
 
 The model is agent.py and the hyperparameters are config.json ("training"); the command line adds the run settings and
 the tree (tree.py: forks off a shared prefix, the sibling difference between the branches).
@@ -24,6 +25,7 @@ Speed: --compact leaves out the empty token slots of each batch (a state fills a
 same, verify/compact_check.py), and then --micro 2048 fits: about twice the steps per second of the default path.
 """
 import argparse
+import hashlib
 import json
 import shutil
 import sys
@@ -47,6 +49,67 @@ from tree import Tree  # noqa: E402
 EVAL_SEED = 777     # evaluations only; training seeds are run_seed(--seed + 1000 * restarts, i) and on
 REAL = lambda e: ("start_cards" not in e and "start_thin" not in e  # noqa: E731  (a real game: the starter deck)
                   and int(e.get("modifier", 0)) == 0)
+U64 = (1 << 64) - 1
+
+
+def load_seed_file(name):
+    """Read an explicit training seed pool: one integer per line (``#`` starts a comment) or a JSON list.
+
+    Returns (seeds, sha256 of the raw file). Unknown text, non-integers and values outside the unsigned 64-bit seed
+    range raise ValueError: a typo must not silently change the training distribution."""
+    p = Path(name)
+    raw = p.read_bytes()
+    text = raw.decode("utf-8")
+    if text.lstrip().startswith("["):
+        data = json.loads(text)
+        if not isinstance(data, list):
+            raise ValueError("a JSON seed file must be a list of integers")
+        if not all(isinstance(x, int) and not isinstance(x, bool) for x in data):
+            raise ValueError("a JSON seed file must hold integers only (no strings, floats or booleans)")
+        seeds = [int(x) for x in data]
+    else:
+        seeds = []
+        for n, line in enumerate(text.splitlines(), 1):
+            line = line.split("#", 1)[0].strip()
+            if not line:
+                continue
+            try:
+                seeds.append(int(line))
+            except ValueError as e:
+                raise ValueError(f"{p}:{n}: not an integer seed: {line!r}") from e
+    bad = [s for s in seeds if not 0 <= s <= U64]
+    if bad:
+        raise ValueError(f"{p}: {len(bad)} seed(s) outside 0..2^64-1, first {bad[0]}")
+    if not seeds:
+        raise ValueError(f"{p}: no seeds")
+    return seeds, hashlib.sha256(raw).hexdigest()
+
+
+def seed_resume_plan(seeds, n, state):
+    """What ``--resume --seed-file`` starts the slots with: (reset seeds, pool, next fallback seeds or None, mode).
+
+    A resume starts one new run per slot. While the explicit pool has at least n seeds left, those runs are the next n
+    pool seeds and the saved fallback ``next_seeds`` are kept untouched for after the pool is empty ("pool"). With fewer
+    than n pool seeds, the rest of the pool fills the first slots and the saved fallback seeds the others ("mixed").
+    With no pool left, the saved fallback seeds start the slots ("fallback"). The pool is the remainder of the file's
+    seeds after the initial n, exactly as a fresh run sets it."""
+    ns = [int(x) for x in state.get("next_seeds", [])]
+    if len(ns) != n:
+        raise ValueError(f"the checkpoint has {len(ns)} per-slot next seeds but n_envs={n}; "
+                         "changing n_envs across a resume is not supported")
+    total = len(seeds) - n
+    if int(state.get("pool_total", -1)) != total:
+        raise ValueError(f"the checkpoint's pool has {state.get('pool_total')} seeds, the file gives {total} after "
+                         "the first n_envs; the file or n_envs changed")
+    cursor = int(state.get("pool_cursor", -1))
+    if not 0 <= cursor <= total:
+        raise ValueError(f"invalid saved pool cursor {cursor} (pool {total})")
+    remaining = seeds[n + cursor:]
+    if len(remaining) >= n:
+        return list(remaining[:n]), list(remaining[n:]), ns, "pool"
+    if remaining:
+        return list(remaining) + ns[:n - len(remaining)], [], None, "mixed"
+    return ns, [], None, "fallback"
 
 
 @torch.no_grad()
@@ -100,13 +163,17 @@ def ep_scalars(eps):
             "deck": float(np.mean([len(e.get("deck", [])) for e in eps]))}
 
 
-def save(out, agent, opt, step, resets, cfg, tr, asc, milestone=False, opt_w=None, modifier=None):
+def save(out, agent, opt, step, resets, cfg, tr, asc, milestone=False, opt_w=None, modifier=None, seed_state=None,
+         seed_file=None):
     sd = agent.state_dict()
     torch.save({"agent": sd, "steps": step, "model": cfg["model"], "training": tr, "ascension": asc,
                 "modifier": modifier}, out / "weights.pt")
-    torch.save({"agent": sd, "opt": opt.state_dict(), "step": step, "resets": resets, "ascension": asc,
-                "opt_w": opt_w.state_dict() if opt_w is not None else None, "modifier": modifier},
-               out / "train_state.pt")
+    state = {"agent": sd, "opt": opt.state_dict(), "step": step, "resets": resets, "ascension": asc,
+             "opt_w": opt_w.state_dict() if opt_w is not None else None, "modifier": modifier}
+    if seed_state is not None:      # old runs keep exactly the old checkpoint layout
+        state["seed_state"] = seed_state
+        state["seed_file"] = seed_file
+    torch.save(state, out / "train_state.pt")
     if milestone:
         (out / "milestones").mkdir(exist_ok=True)
         shutil.copyfile(out / "weights.pt", out / "milestones" / f"w{step // 1_000_000:04d}M.pt")
@@ -168,6 +235,11 @@ def main():
     ap.add_argument("--log-every", type=int, default=5, help="iterations between console lines")
     ap.add_argument("--max-hours", type=float, default=0.0, help="stop and save after this long (0 = no limit)")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--seed-file", default=None,
+                    help="explicit training seed pool: a text file with one unsigned 64-bit seed per line (or a JSON "
+                         "list). The first n_envs seeds start the slots; the rest are a FIFO pool for automatic resets. "
+                         "Without it, the old run_seed(--seed + 1000*resets, i) schedule is unchanged. --resume with a "
+                         "seed file restores the saved pool cursor and per-slot next seeds (same file and n_envs needed)")
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     ap.add_argument("--no-amp", action="store_true")
     ap.add_argument("--allow-sleep", action="store_true", help="do not keep the system awake while training")
@@ -281,6 +353,7 @@ def main():
     opt_w = torch.optim.Adam(agent.w.parameters(), lr=a.w_lr, eps=1e-5) if a.w_every > 0 else None
     graphs = GraphedPolicy(agent, amp) if (a.compact and not a.no_graphs and device.type == "cuda") else None
     step, resets = 0, 0
+    resumed_seed_state, resumed_seed_file = None, None
     asc = None if a.ascension is None else int(a.ascension)
     if a.resume and (out / "train_state.pt").is_file():
         ck = torch.load(out / "train_state.pt", map_location=device, weights_only=True)
@@ -289,6 +362,7 @@ def main():
         if opt_w is not None and ck.get("opt_w") is not None:
             opt_w.load_state_dict(ck["opt_w"])
         resumed_modifier = ck.get("modifier")
+        resumed_seed_state, resumed_seed_file = ck.get("seed_state"), ck.get("seed_file")
         step, resets = ck["step"], ck.get("resets", 0) + 1
         if asc is None and "ascension" in ck:     # resume keeps the run's ascension unless --ascension says otherwise
             asc = int(ck["ascension"])
@@ -305,21 +379,85 @@ def main():
     if not eval_ascs or not all(0 <= x <= 20 for x in eval_ascs):
         ap.error("--eval-ascensions must be 0 to 20")
     eval_ascs = list(dict.fromkeys(eval_ascs))
-    (out / "train_config.json").write_text(json.dumps({"args": vars(a), "training": tr, "model": cfg["model"],
-                                                       "ascension": asc, "eval_ascensions": eval_ascs}, indent=1))
+    # An explicit seed pool: the first n seeds start the slots, the rest are drawn FIFO by automatic resets. The pool
+    # cursor and each slot's next fallback seed are saved in train_state.pt, so --resume continues the same pool.
+    seed_file = Path(a.seed_file).resolve() if a.seed_file else None
+    seed_file_seeds, seed_file_meta = None, None
+    if seed_file is not None:
+        if not seed_file.is_file():
+            ap.error(f"--seed-file: no such file: {seed_file}")
+        try:
+            seed_file_seeds, digest = load_seed_file(seed_file)
+        except (OSError, ValueError) as e:
+            ap.error(f"--seed-file: {e}")
+        if len(seed_file_seeds) < n:
+            ap.error(f"--seed-file: {len(seed_file_seeds)} seeds, but n_envs={n}; need at least n seeds")
+        seed_file_meta = {"path": str(seed_file), "count": len(seed_file_seeds), "sha256": digest}
+        if a.resume and resumed_seed_state is not None:
+            saved = resumed_seed_file or {}
+            if saved.get("sha256") != digest:
+                ap.error(f"--seed-file: {seed_file} does not match the file this run was resumed from "
+                         f"(sha256 {digest} vs saved {saved.get('sha256')}); refusing to mix seed pools")
+        elif a.resume and (out / "train_state.pt").is_file():
+            ap.error("--resume with --seed-file: the checkpoint has no saved seed-pool state (it was not trained with "
+                     "a seed file); use --init for a new --out instead of resuming it with one")
+    elif a.resume and resumed_seed_state is not None:
+        ap.error("this run was trained with --seed-file; pass the same --seed-file to resume (resuming without it "
+                 "would silently switch to the run_seed(--seed + 1000*resets, i) schedule)")
+    tcfg = {"args": vars(a), "training": tr, "model": cfg["model"], "ascension": asc, "eval_ascensions": eval_ascs}
+    if seed_file_meta is not None:
+        tcfg["seed_file"] = seed_file_meta
+    (out / "train_config.json").write_text(json.dumps(tcfg, indent=1))
 
     def rew(x):     # a scalar, or four per-act weights (r_hp_by_act / r_floor_by_act)
         return tuple(float(v) for v in x) if isinstance(x, (list, tuple)) else float(x)
     reward = RewardConfig(**{k[2:]: rew(x) for k, x in tr.items() if k.startswith("r_")})
     kw = dict(ascension=asc, characters=cfg["character"], max_steps=cfg["max_steps"], reward=reward)
-    archive = RunArchive(out, keep_top=20, keep_floor=20, sample_rate=0.004,
-                         meta={"model": f"silent_a{asc}", "ascension": asc, "seed": a.seed, "tree_k": a.tree_k,
-                               "tree_every": every, "start_gap": a.start_gap, "step": step})
+    archive_meta = {"model": f"silent_a{asc}", "ascension": asc, "seed": a.seed, "tree_k": a.tree_k,
+                    "tree_every": every, "start_gap": a.start_gap, "step": step}
+    if seed_file_meta is not None:
+        archive_meta["seed_file"] = seed_file_meta
+    archive = RunArchive(out, keep_top=20, keep_floor=20, sample_rate=0.004, meta=archive_meta)
     env = StsVecEnv(n=n, archive=archive, copy=False, start_share=tr["start_share"], start_max=tr["start_max"],
                     thin_share=tr["thin_share"], modifier_share=modifier_share(step), **kw)
     eval_envs = [(ea, StsVecEnv(n=100, **{**kw, "ascension": ea})) for ea in eval_ascs]   # always vanilla
     tree, ro, stats = Tree(n, a.tree_k, every, a.seed, a.start_gap), Rollout(T, n, device), RunStats()
-    env.reset(seed=a.seed + 1000 * resets)     # each start its own runs; the evaluation seeds are never trained on
+    pool_total = len(seed_file_seeds) - n if seed_file_seeds is not None else 0
+
+    def seed_state_now():
+        """The seed schedule's exact resume point: the per-slot fallback seeds and how far the pool is drawn."""
+        if seed_file_seeds is None:
+            return None
+        return {"next_seeds": env.next_seeds(),
+                "pool_cursor": pool_total - env.seed_pool_size(), "pool_total": pool_total}
+
+    if seed_file_seeds is not None and a.resume and resumed_seed_state is not None:
+        try:
+            reset_seeds, pool, next_seeds, mode = seed_resume_plan(seed_file_seeds, n, resumed_seed_state)
+        except ValueError as e:
+            ap.error(f"--resume with --seed-file: {e}")
+        env.reset_seeds(reset_seeds)
+        env.set_seed_pool(pool)
+        if next_seeds is not None:      # pool still has seeds: keep the saved fallback untouched (do not shift it)
+            env.set_next_seeds(next_seeds)
+        cursor = int(resumed_seed_state["pool_cursor"])
+        if mode == "pool":
+            print(f"seed file: resumed at pool cursor {cursor}/{pool_total}, started the slots from the next {n} pool "
+                  f"seeds ({len(pool)} left)", flush=True)
+        elif mode == "mixed":
+            print(f"seed file: resumed at pool cursor {cursor}/{pool_total}; fewer than {n} pool seeds left, so the "
+                  "remaining pool seeds start some slots and the saved fallback seeds (outside the file) the rest",
+                  flush=True)
+        else:
+            print(f"seed file: resumed at pool cursor {cursor}/{pool_total} (pool exhausted); the slots start from "
+                  "the saved fallback seeds (outside the file)", flush=True)
+    elif seed_file_seeds is not None:
+        env.reset_seeds(seed_file_seeds[:n])
+        env.set_seed_pool(seed_file_seeds[n:])
+        print(f"seed file: {len(seed_file_seeds)} seeds from {seed_file} (sha256 {digest[:12]}), the first {n} reset "
+              f"the slots, {pool_total} in the auto-reset pool", flush=True)
+    else:
+        env.reset(seed=a.seed + 1000 * resets)     # each start its own runs; the evaluation seeds are never trained on
     print(f"{n} envs x {T} steps, A{asc}, eval {','.join('A' + str(x) for x in eval_ascs)}, tree k={a.tree_k} "
           f"every {every} (out of combat, normal, elite, boss), start gap "
           f"{a.start_gap}, minibatch {tr['minibatch']} x {micro}{', compact tokens' if a.compact else ''}"
@@ -386,6 +524,8 @@ def main():
                    "graphs": graphs.captures if graphs else 0,
                    "modifier_share": used_share,
                    "pg": m[0], "vl": m[1], "ent": m[2], "kl": m[3], "clipfrac": m[4]}
+            if seed_file_seeds is not None:
+                row["seed_pool_left"] = env.seed_pool_size()   # a seed-file run: how much of the explicit pool remains
             if opt_w is not None:
                 row["w_n"] = int(ro.w_mask.sum())
                 if w_mae is not None:
@@ -407,7 +547,8 @@ def main():
                       f"  {m[5]:.0f} tok/sample  micro >= {int(m[6])}  peak {row.get('peak_gb', 0):.2f} GB"
                       + (f"  forks/fight normal {row['forks_per_fight'][1]:.1f} elite {row['forks_per_fight'][2]:.1f} "
                          f"boss {row['forks_per_fight'][3]:.1f}" if "forks_per_fight" in row else "")
-                      + (f"  mse_v {row['mse_v']:.3f}  mse_b {row['mse_b']:.3f}" if "mse_v" in row else ""), flush=True)
+                      + (f"  mse_v {row['mse_v']:.3f}  mse_b {row['mse_b']:.3f}" if "mse_v" in row else "")
+                      + (f"  seeds left {row['seed_pool_left']:,}" if "seed_pool_left" in row else ""), flush=True)
 
             if step >= next_eval:
                 agent.eval()
@@ -426,7 +567,7 @@ def main():
                 next_eval += a.eval_every
             if step >= next_save:
                 save(out, agent, opt, step, resets, cfg, tr, asc, milestone=step % a.milestone_every == 0,
-                     opt_w=opt_w, modifier=modifier_on)
+                     opt_w=opt_w, modifier=modifier_on, seed_state=seed_state_now(), seed_file=seed_file_meta)
                 stats.save(out / "stats.json")
                 next_save += a.save_every
             if (out / "STOP").is_file():     # how to stop a run between two iterations with everything saved: a background
@@ -437,9 +578,11 @@ def main():
                 print("time limit reached", flush=True)
                 break
     except BaseException:
-        save(out, agent, opt, step, resets, cfg, tr, asc, opt_w=opt_w, modifier=modifier_on)
+        save(out, agent, opt, step, resets, cfg, tr, asc, opt_w=opt_w, modifier=modifier_on,
+             seed_state=seed_state_now(), seed_file=seed_file_meta)
         raise
-    save(out, agent, opt, step, resets, cfg, tr, asc, milestone=True, opt_w=opt_w, modifier=modifier_on)
+    save(out, agent, opt, step, resets, cfg, tr, asc, milestone=True, opt_w=opt_w, modifier=modifier_on,
+         seed_state=seed_state_now(), seed_file=seed_file_meta)
     stats.save(out / "stats.json")
     archive.close()
     print(f"trained {step:,} steps; evaluation (greedy) of the final policy:", flush=True)

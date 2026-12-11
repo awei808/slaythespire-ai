@@ -23,7 +23,8 @@ class StsVecEnv:
     - info["episodes"]: the runs that ended this step, as dicts (seed, won, floor, death, deck, card offers and picks,
       upgrades, relics, path, actions, "return", "length", ...). Pass ``stats`` / ``archive`` to collect them.
     - Seeds: slot i starts with run_seed(seed, i) and continues with +n per finished run, so every run is replayable
-      from its "seed" and "actions".
+      from its "seed" and "actions". ``set_seed_pool(seeds)`` replaces that sequence for automatic resets with an
+      explicit FIFO list (after the pool is exhausted the +n sequence resumes); the initial reset never uses the pool.
     - copy=True returns copies; copy=False returns the native buffers, which the next step overwrites.
     - start_share, start_max: training option, not the real game. That share of runs starts with one random rare and two
       random uncommons of the class in the deck, plus random class cards up to start_max in all (``start_cards`` in the run; the archive does not keep such runs).
@@ -68,6 +69,35 @@ class StsVecEnv:
         """Share of *new* runs whose enemies are scaled by 5/6 (training only; evaluation keeps this at 0).
         Runs already in progress keep the modifier they were sampled with."""
         self.native.set_modifier_share(float(share))
+
+    def set_seed_pool(self, seeds):
+        """Replace the FIFO pool of seeds that automatic resets draw from. The next ``reset``/``reset_seeds`` still
+        uses exactly the seeds it is given; only later auto-resets consume the pool. When the pool is empty the
+        usual per-slot sequence (seed_i, seed_i + n, ...) continues, so not setting a pool keeps old behavior."""
+        self.native.set_seed_pool([int(s) for s in seeds])
+
+    def seed_pool(self):
+        """What is left of the seed pool (a list of ints)."""
+        return [int(s) for s in self.native.seed_pool()]
+
+    def seed_pool_size(self):
+        """How many seeds are left in the pool (cheap: does not copy the list)."""
+        return int(self.native.seed_pool_size())
+
+    def next_seeds(self):
+        """Per-slot seeds the automatic resets will fall back to once the pool is empty."""
+        return [int(s) for s in self.native.next_seeds()]
+
+    def set_next_seeds(self, seeds):
+        """Restore the fallback sequence saved with ``next_seeds()`` (after a reset that used pool seeds)."""
+        seeds = [int(s) for s in seeds]
+        if len(seeds) != self.n:
+            raise ValueError(f"need {self.n} next seeds, got {len(seeds)}")
+        self.native.set_next_seeds(seeds)
+
+    def seed_state(self):
+        """The exact resume point of the seed schedule: the remaining pool and each slot's fallback next seed."""
+        return {"next_seeds": self.next_seeds(), "pool": self.seed_pool()}
 
     def reset(self, seed: int = 0):
         self.native.reset([run_seed(seed, i) for i in range(self.n)])
