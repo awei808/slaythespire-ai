@@ -320,7 +320,8 @@ def fights(run, run_index, dropped):
         hp_after = int(hp[floor - 1]) if floor - 1 < len(hp) else 0
         pcount = sum(1 for x in run.get("potions_floor_usage") or [] if int(x) == floor)
         out.append({
-            "run": run_index, "seed": (int(run.get("seed_played") or 0) ^ (floor * 0x9E3779B97F4A7C15)) & ((1 << 64) - 1),
+            "run": run_index, "run_seed": int(run.get("seed_played") or 0) & ((1 << 64) - 1),
+            "seed": (int(run.get("seed_played") or 0) ^ (floor * 0x9E3779B97F4A7C15)) & ((1 << 64) - 1),
             "floor": floor, "act": act, "room": room, "encounter": enc,
             "hp": hp_before, "max_hp": max_hp, "gold": before_gold, "character": "SILENT",
             "deck": [[c, u] for c, u in deck], "relics": [[r, 0] for r in relics], "potions": potions,

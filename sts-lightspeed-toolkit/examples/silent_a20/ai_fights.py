@@ -155,7 +155,7 @@ def main():
             act = int(f.get("act", 1))
             ref = href.get((norm(f.get("encounter")), act), hact.get(act, 0.15))
             seed = (int(ep.get("seed", 0)) ^ (floor * 0x9E3779B97F4A7C15)) & ((1 << 64) - 1)
-            rows.append({"run": int(ep.get("index", 0)), "seed": seed, "floor": floor, "act": act,
+            rows.append({"run": int(ep.get("index", 0)), "run_seed": int(ep["seed"]), "seed": seed, "floor": floor, "act": act,
                          "room": ROOM["MONSTER"] if room == "MONSTER" else ROOM["ELITE"] if room == "ELITE" else ROOM["BOSS"],
                          "encounter": enc, "hp": hp, "max_hp": mh, "gold": 0, "character": "SILENT",
                          "deck": [[c, u] for c, u in deck], "relics": [[r, 0] for r in relics], "potions": [],
