@@ -206,6 +206,16 @@ python verify/combat_check.py D:/slaythespire-ai/data/sts_human/ai_fights_cards_
 - **5M 结束后的 B1k paired（同一 1,000 B seed）**：46M baseline mean floor **16.099** vs fused full-run **16.214**，paired delta **+0.115**，95% CI **[−0.398, +0.628]**；375 好 / 370 差 / 255 持平。act1 死亡 664 vs 651，act2 到达 332 vs 345；skip **6.4% vs 7.7%**，deck 22.31 vs 22.22，turns 30.22 vs 31.45，fights 8.99 vs 8.95。
 - 结论：5M 全局长训把“直接 merge 后 B1k −0.67 层”修回到与 46M **统计上无差异**（+0.115，CI 跨 0），**但没有正收益**。融合权重不是更好的策略，只是不再崩；46M baseline 仍应作为主模型，fused 权重只作为“融合修复”证据保留。
 
+### 2.15 2026-12-11 收口：混合路由、OOC 规则与 HP 定价
+
+本节之后，战斗专训线停止。完整数据见 [HP 定价与 OOC 报告](hp_pricing_and_ooc_2026-12-11.md)。
+
+- **混合路由 B1k（0 训练）**：战斗内用 `strat_cont10m/best.pt`、局外用 46M，B1k **−0.369 [−0.713,−0.025]**；只 act1 路由 **−0.390**；战斗内药水换回 baseline **−0.260 [−0.580,+0.060]**。OOC 行为完整保留（skip 7.79% vs 7.68%、upgrades 0.656 vs 0.668）→ 失败不是 merge 的 OOC 漂移，而是 specialist 的 act1 Boss 策略接近抛硬币（救回 73 局、葬送 104 局；act2+ 中性 −0.04）。
+- **OOC 硬规则 B1k**：营火 HP≥50% 强制 SMITH **−1.104**、HP≥35% **−1.634**、再加人类卡 top-1 硬 mask **−3.854**。升级数升到 1.01–1.05，但每多一次升级掉 1.1–1.6 层；0.54 升级/局是 HP 短缺的结果。
+- **HP 定价 A/B**：从 46M 续训 5M，`r_hp_by_act [0.4,0.15,0.05,0]→[1.0,0.4,0.15,0.05]`，B1k **+0.627 [+0.130,+1.124]**、D **+0.837 [+0.452,+1.221]**；再续 5M 无增量（56 vs 51 −0.287/−0.233）。**新基线 `runs/silent_a20_next_3080ti_cards_50m_hp10_5m/weights_51m_best.pt`（51,118,080 步）。**
+- **OOC 诊断**：hp10@51M 系统性拒绝延迟收益卡（Footwork 0.7% vs 77.5%、Catalyst 0% vs 76.5%、Well-Laid Plans 0% vs 58.6%），超配即时攻击；营火升级占比 4% vs 80%；`CARD_FACTS` 对 Catalyst/Well-Laid Plans/Blade Dance 编码残缺。
+- **判定**：不再 merge、不再做 KL/OOC 战斗训练、不再加 HP 权重、不再用硬 OOC 规则。下一步是 CardFacts 增补（暂缓，先调研外部实现）。
+
 ## 旧种子整局再训练（training-set 曲线）
 
 - 在 **B = 战斗专训种子 + 一部分以前用过但未进专训的种子**（`fullrun_seeds_train.txt`，14,674）上，从战斗专训权重做整局 PPO；同一批 B 上 paired 比较战斗专训前后的 floor。B-only 预算约 **2.3M 步**；5M 需 `--cycle-to` 重复 seed 或接受回落到未指定 seed。

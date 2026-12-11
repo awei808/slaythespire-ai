@@ -11,6 +11,10 @@ an early finish are ignored.
 ``--weights a,b,c`` averages the action probabilities (and values) of the checkpoints: each agent keeps its own
 ``RunningNorm``.  The primary mode is greedy; sampled is secondary and uses a fixed torch seed.
 
+``--combat-weights`` is a hybrid: in battle (global block column 7) the action comes from these weights, everywhere
+else from ``--weights``.  It measures whether a combat-specialised policy transfers when the out-of-combat policy is
+kept at the baseline, without training a merged checkpoint.
+
 Writes ``<out>/eval_seeds.jsonl`` (one row per model/asc/mode/seed) and ``<out>/meta.json``; pair two files with
 ``tools/paired_eval.py``.
 """
@@ -28,7 +32,8 @@ ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(ROOT / "bindings"))
 
-from agent import EmbedAgent, no_unpick, token_keep  # noqa: E402
+from agent import ACT_DISCARD, ACT_POTION, EmbedAgent, no_unpick, token_keep  # noqa: E402
+from ooc import CardPrior, OOC  # noqa: E402
 from sts_rl import RewardConfig, StsVecEnv  # noqa: E402
 from sts_rl.seeds import run_seed, seed_string  # noqa: E402
 
@@ -68,7 +73,7 @@ def load_agent(path, device):
 
 @torch.no_grad()
 def evaluate(agent, name, step, ascensions, modes, seeds, chunk, device, amp, compact, out_path, torch_seed,
-             max_steps):
+             max_steps, combat_agent=None, combat_acts=None, combat_potions="combat", ooc=None):
     f = open(out_path, "w", encoding="utf-8")
     written = 0
     for asc in ascensions:
@@ -83,8 +88,23 @@ def evaluate(agent, name, step, ascensions, modes, seeds, chunk, device, amp, co
                 while len(seen) < len(part):
                     o = torch.as_tensor(np.asarray(obs), device=device)
                     m = no_unpick(o, torch.as_tensor(np.asarray(info["mask"]), dtype=torch.bool, device=device))
+                    if ooc is not None:
+                        ooc.apply(o, m)
                     with torch.autocast("cuda", dtype=torch.bfloat16, enabled=(amp and device.type == "cuda")):
-                        dist, _ = agent.dist_value(o, m, keep=token_keep(obs) if compact else None)
+                        keep = token_keep(obs) if compact else None
+                        dist, _ = agent.dist_value(o, m, keep=keep)
+                        if combat_agent is not None:
+                            cdist, _ = combat_agent.dist_value(o, m, keep=keep)
+                            battle = o[:, 7] > 0
+                            if combat_acts is not None:
+                                battle = battle & torch.isin(o[:, 4].long(),
+                                                             torch.as_tensor(combat_acts, device=o.device))
+                            logits = torch.where(battle.unsqueeze(-1), cdist.logits, dist.logits)
+                            if combat_potions == "baseline":
+                                keep = torch.ones(logits.shape[1], dtype=torch.bool, device=o.device)
+                                keep[ACT_POTION:ACT_DISCARD] = False
+                                logits = torch.where(keep, logits, dist.logits)
+                            dist = torch.distributions.Categorical(logits=logits)
                     act = dist.logits.argmax(-1) if mode == "greedy" else dist.sample()
                     obs, _, _, _, info = env.step(act.cpu().numpy())
                     for ep in info["episodes"]:
@@ -125,6 +145,20 @@ def evaluate(agent, name, step, ascensions, modes, seeds, chunk, device, amp, co
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--weights", required=True, help="one weights.pt, or comma-separated for a probability ensemble")
+    ap.add_argument("--combat-weights", default=None,
+                    help="hybrid routing: these weights decide in battle, --weights decides out of combat; "
+                         "one weights.pt or comma-separated for an ensemble")
+    ap.add_argument("--combat-acts", default=None,
+                    help="restrict --combat-weights to battles in these acts, e.g. 1 or 1,2 (default: all acts)")
+    ap.add_argument("--combat-potions", choices=("combat", "baseline"), default="combat",
+                    help="hybrid: which weights choose in-battle potion actions (default: the combat weights)")
+    ap.add_argument("--ooc-hp", type=float, default=None,
+                    help="out-of-combat rule: at a campfire with hp/max_hp >= this and SMITH available, mask REST")
+    ap.add_argument("--ooc-bc", default=str(ROOT / "runs" / "human_bc" / "card.pt"),
+                    help="human BC card checkpoint used by --ooc-hp unless --ooc-no-cards")
+    ap.add_argument("--ooc-top", type=int, default=1, choices=(1, 2, 3),
+                    help="--ooc-hp: keep this many BC top cards on a card-reward screen")
+    ap.add_argument("--ooc-no-cards", action="store_true", help="--ooc-hp: campfire rule only, no card prior")
     ap.add_argument("--name", default=None, help="model name in the JSONL; default: file stem or ensembleK")
     ap.add_argument("--ascensions", default="20", help="comma-separated, e.g. 20 or 0,20")
     ap.add_argument("--modes", default="greedy,sampled", help="comma-separated: greedy,sampled")
@@ -157,8 +191,34 @@ def main():
         steps.append(st)
     agent = agents[0] if len(agents) == 1 else EnsembleAgent(agents)
     agent.eval()
+    combat_agent = None
+    combat_paths = [Path(x.strip()) for x in (a.combat_weights or "").split(",") if x.strip()]
+    if combat_paths:
+        for p in combat_paths:
+            if not p.is_file():
+                ap.error(f"missing combat weights: {p}")
+        cagents = [load_agent(p, device)[0] for p in combat_paths]
+        combat_agent = cagents[0] if len(cagents) == 1 else EnsembleAgent(cagents)
+        combat_agent.eval()
+    combat_acts = None
+    if a.combat_acts:
+        combat_acts = sorted({int(x) for x in a.combat_acts.split(",") if x.strip()})
+        if not combat_acts or any(x < 1 or x > 4 for x in combat_acts):
+            ap.error("--combat-acts must be a comma-separated subset of 1,2,3,4")
+    ooc_rules = None
+    if a.ooc_hp is not None:
+        if not 0.0 <= a.ooc_hp <= 1.0:
+            ap.error("--ooc-hp must be in [0, 1]")
+        prior = None
+        if not a.ooc_no_cards:
+            if not Path(a.ooc_bc).is_file():
+                ap.error(f"missing --ooc-bc checkpoint: {a.ooc_bc}")
+            prior = CardPrior(a.ooc_bc, device, top=a.ooc_top)
+        ooc_rules = OOC(hp_threshold=a.ooc_hp, card_prior=prior)
     step = a.step if a.step is not None else max(steps)
     name = a.name or (f"ensemble{len(agents)}" if len(agents) > 1 else paths[0].stem)
+    if combat_agent is not None and a.name is None:
+        name += "+combat"
     ascensions = [int(x) for x in a.ascensions.split(",") if x.strip()]
     modes = [x.strip() for x in a.modes.split(",") if x.strip()]
     if not modes or any(m not in ("greedy", "sampled") for m in modes):
@@ -199,13 +259,19 @@ def main():
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     meta = {"weights": [str(p) for p in paths], "name": name, "step": step, "ascensions": ascensions,
+            "combat_weights": [str(p) for p in combat_paths], "combat_acts": combat_acts,
+            "combat_potions": a.combat_potions,
+            "ooc_hp": a.ooc_hp, "ooc_cards": (None if a.ooc_hp is None else (not a.ooc_no_cards)),
+            "ooc_top": a.ooc_top,
             "modes": modes, "seeds": len(seeds), "seed_base": (None if seed_file is not None else a.seed_base), "chunk": a.chunk,
             "seed_file": seed_meta, "torch_seed": a.torch_seed, "max_steps": a.max_steps,
             "compact": not a.no_compact, "amp": not a.no_amp,
             "first_seed": seed_string(seeds[0]), "last_seed": seed_string(seeds[-1])}
     (out / "meta.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
     written = evaluate(agent, name, step, ascensions, modes, seeds, a.chunk, device, not a.no_amp,
-                       not a.no_compact, out / "eval_seeds.jsonl", a.torch_seed, a.max_steps)
+                       not a.no_compact, out / "eval_seeds.jsonl", a.torch_seed, a.max_steps,
+                       combat_agent=combat_agent, combat_acts=combat_acts, combat_potions=a.combat_potions,
+                       ooc=ooc_rules)
     print(f"wrote {written} rows to {out / 'eval_seeds.jsonl'} ({name}, seeds {meta['first_seed']}..{meta['last_seed']})")
 
 
