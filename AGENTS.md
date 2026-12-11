@@ -39,4 +39,4 @@
 
 ## 当前状态
 
-3080 Ti 新默认配置 A20 run 已停止于 **46,792,704 步**；最后 checkpoint 为 **46,006,272 步**。A20 战斗专项单场 test 已提升到 **0.50277 / HP 14.526**（10M 量级 best，`runs/silent_a20_combat_cards_46m_strat_cont10m/best.pt`），但 **B1k 整局 paired 失败**：46M baseline mean floor 16.099 vs merged 15.429，delta **−0.670**，95% CI [−1.119, −0.221]；merged 更多死在 act1、skip 率 2.9% vs 7.7%。因此**不 merge、不启动 B 长训**；单场收益没有转成整局收益。下一步需引入整局 OOC/BC prior、W head 或带 KL 约束的部分层 merge，而不是直接替换 agent。完整口径见 [PROGRESS.md](PROGRESS.md) 和 [战斗专项方案 2.13](audit/combat_training_next_steps_2026-12-10.md)。
+3080 Ti 新默认配置 A20 run 已停止于 **46,792,704 步**；最后 checkpoint 为 **46,006,272 步**。A20 战斗专项单场 test 已提升到 **0.50277 / HP 14.526**（10M 量级 best，`runs/silent_a20_combat_cards_46m_strat_cont10m/best.pt`）；直接 merge 后 B1k mean floor 16.099→15.429（delta −0.670）。把 merged state **继续整局训练 5M** 后，B1k 回到 **16.214 vs 16.099**（delta **+0.115**，95% CI [−0.398,+0.628]，375/370/255），统计上无差异但没有正收益。因此 46M 仍是主模型，fused 权重只作为“融合修复”证据；不 merge、不启动 B 长训。下一步需引入整局 OOC/BC prior、W head 或带 KL 约束的部分层 merge。完整口径见 [PROGRESS.md](PROGRESS.md) 和 [战斗专项方案 2.14](audit/combat_training_next_steps_2026-12-10.md)。

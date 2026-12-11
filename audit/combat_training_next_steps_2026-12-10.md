@@ -193,6 +193,19 @@ python verify/combat_check.py D:/slaythespire-ai/data/sts_human/ai_fights_cards_
 
 产物：merged 权重 `runs/silent_a20_next_3080ti_cards_50m_strat10m_merge_20261211/`；baseline/merged 逐 seed 结果 `runs/eval_B1k_46m/eval_seeds.jsonl` 和 `runs/eval_B1k_strat10m/eval_seeds.jsonl`；汇总 `runs/b1k_paired_summary.json`。
 
+### 2.14 融合权重整局续训 5M（2026-12-11 启动）
+
+用户决定先提交文档，然后把 merged 权重当作“融合起点”继续整局训练 5M，观察融合是否会被 PPO 调整好：
+
+- 起点：`runs/silent_a20_next_3080ti_cards_50m_strat10m_merge_20261211/train_state.pt`（agent=10M best，保留 46M Adam/step）。
+- 输出：`runs/silent_a20_next_3080ti_cards_50m_strat10m_merge5m_20261211`；`--resume --steps 51,006,272`（绝对目标，5M）。
+- 默认 config + 旧 46M 参数：2048 envs、rollout 64、compact、no graphs、token budget 196608、BC prior 0.02、W every 4、modifier、A20、eval A0/A20。
+- 训练结束自动用同一 B1k seed 文件跑 `eval_B1k_merged5m`，与 `eval_B1k_46m` paired；若 floor 仍下降，说明 5M 整局 PPO 也救不回这种融合。
+- 48.0M 中途 eval（resume 后 2M）：A20 sampled **11.15** / greedy **12.09**，A0 **23.49 / 24.90**；对照 46M 在 45.09M 的 A20 11.82/12.15、A0 24.88/25.91，仍然偏低。
+- 50.07M 中途 eval（resume 后 4M）：A20 sampled **12.12** / greedy **12.14**，A0 **24.82 / 25.46**；A20 sampled 已恢复，greedy 与 46M 基本持平。
+- **5M 结束后的 B1k paired（同一 1,000 B seed）**：46M baseline mean floor **16.099** vs fused full-run **16.214**，paired delta **+0.115**，95% CI **[−0.398, +0.628]**；375 好 / 370 差 / 255 持平。act1 死亡 664 vs 651，act2 到达 332 vs 345；skip **6.4% vs 7.7%**，deck 22.31 vs 22.22，turns 30.22 vs 31.45，fights 8.99 vs 8.95。
+- 结论：5M 全局长训把“直接 merge 后 B1k −0.67 层”修回到与 46M **统计上无差异**（+0.115，CI 跨 0），**但没有正收益**。融合权重不是更好的策略，只是不再崩；46M baseline 仍应作为主模型，fused 权重只作为“融合修复”证据保留。
+
 ## 旧种子整局再训练（training-set 曲线）
 
 - 在 **B = 战斗专训种子 + 一部分以前用过但未进专训的种子**（`fullrun_seeds_train.txt`，14,674）上，从战斗专训权重做整局 PPO；同一批 B 上 paired 比较战斗专训前后的 floor。B-only 预算约 **2.3M 步**；5M 需 `--cycle-to` 重复 seed 或接受回落到未指定 seed。
