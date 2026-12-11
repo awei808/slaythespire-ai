@@ -20,8 +20,8 @@
 - `human_fights.py` 可从人类 A20 胜局重建战前场景，已有约 13,211 条。它们覆盖 act1–4，但人类胜局场景的牌组质量和到达楼层远强于当前模型早期状态，单独训练存在明显分布偏移。
 - `ai_fights.py` 可从整局 `episodes.jsonl` 还原模型自身战前牌组、遗物、HP 和遭遇，并附上人类同遭遇/幕的平均伤害参考。它过滤 modifier 局、非真实初始卡组和非 A20 局，适合作为本轮主训练场景来源。
 - `train_combat.py` 使用与全局模型相同的 `EmbedAgent`；只要 checkpoint 的 `model` 配置与完整 `agent` state dict 匹配，本轮新权重可直接加载。它会新建 Adam optimizer，不是从 `train_state.pt` 续训。
-- 单场奖励和全局 `config.json` 的 `r_*` 完全独立。每步默认扣 0.002；战斗结束时奖励为 `cost_weight × (human_cost − player_cost) + win_bonus × (+1 胜 / −1 负)`；截断另扣 1。成本是 `hp_loss / max_hp + 0.2 × used_potions`，人类成本按对应参考值计算。不要把整局的 `r_hp_by_act`、`r_cards`、`r_noprog` 或 `r_human_hp` 当成单场训练中生效的奖励。
-- `--seed-copies` 默认 2：同一战前状态复制后只变更战斗 RNG seed，增加随机覆盖，不会增加牌组/HP/遗物状态的多样性。数据按 run 做固定 80/10/10 切分，避免同一 run 洩漏到不同集合；没有 act、房型或 encounter 分层。
+- 单场奖励和全局 `config.json` 的 `r_*` 完全独立。每步默认扣 0.002；战斗结束时奖励为 `cost_weight × (human_cost − player_cost) + win_bonus × (+1 胜 / −1 负)`，另加 `−hp_penalty × max(0, hp_loss_abs − (human_hp_loss_abs + hp_margin)) / before_max`；截断另扣 1。成本是 `hp_loss / max_hp + 0.2 × used_potions`，人类成本按对应参考值计算。不要把整局的 `r_hp_by_act`、`r_cards`、`r_noprog` 或 `r_human_hp` 当成单场训练中生效的奖励。
+- `--seed-copies` 默认 2：同一战前状态复制后只变更战斗 RNG seed，增加随机覆盖，不会增加牌组/HP/遗物状态的多样性。数据按 **`run_seed` 组**做 80/10/10 切分，避免同一原始种子经树分叉洩漏到不同集合；没有 act、房型或 encounter 分层。
 
 ## 建议的实验流程
 
@@ -46,7 +46,7 @@ python verify/combat_check.py D:/slaythespire-ai/data/sts_human/ai_fights_cards_
 
 用新 checkpoint、AI 自身场景开始 **0.5–1M 步**诊断，输出到全新目录，例如 `runs/silent_a20_combat_cards_46m_probe/`；保持 `--seed-copies 2`，不启用现成不存在的权重参数。训练前记录按 run 切分后的 train/validation/test 样本构成，并确保固定评估种子不混入训练场景 seed。
 
-当前 `train_combat.py --eval-only` 只固定推进一定环境步数，未完成的战斗不会进入 summary，因此不能作为完整 held-out 战斗评估。先修正或另写评估器，使其逐场运行到终止/截断，并报告 win、HP fraction、药水、player/human cost、turns、截断率；按 act、房型和 encounter 分桶。`train_combat.py` 训练期的 validation 也要确认是否完整覆盖每一场战斗，不能只看均值。
+`train_combat.py --eval-only` 最初只固定推进环境步数，未完成的战斗不会进入 summary；该缺口已在 2.7 补上，现在每场跑到终止/截断并按 scenario 去重，报告 win、绝对 HP、`pass4`、药水、player/human cost，并按 act、房型和 encounter 分桶。训练期 validation 也使用同一完整评估。
 
 ### 4. 用完整局固定种子评估决定是否扩训
 
@@ -57,6 +57,8 @@ python verify/combat_check.py D:/slaythespire-ai/data/sts_human/ai_fights_cards_
 3. 完整局 A20 floor 不退化，且 act1 生存有对应改善。
 
 若 held-out 单场指标改善、全局表现不动或变差，停止扩大预算，检查训练场景与实际策略分布之间的差异。全局 checkpoint 另存，禁止覆盖主模型和原始训练产物。
+
+> 实际执行记录（2026-12-11）：用户决定先跑 5M 作为正式验证；结果见 2.10，整体提升但精英/Boss 与 act2–4 没有收益，gate 未通过，因此不 merge、不启动 B 整局阶段。
 
 **切分必须按 `run_seed` 组，不能按 episode index/run。** 46M 归档有树分叉：同一原始 `seed` 会对应多个 episode（`run` 不同），按 run 切会让同一个 seed 同时出现在 train 与 test——当前按 run 的切分里 train∩test 有 2,861 个 ai run_seed 重叠。`tools/mix_combat_data.py` 必须加 `--group-by-seed`，切完校验 ai/human 的 `run_seeds` 在 train/val/test 两两无交集；否则“held-out 种子”和整局再训练的前后对比都作废。
 
@@ -69,9 +71,9 @@ python verify/combat_check.py D:/slaythespire-ai/data/sts_human/ai_fights_cards_
 
 ### 2.5 46M 在 held-out mix 上的战斗基线（2026-12-11）
 
-- 46M checkpoint、seed-disjoint mix 的 test split **6,852 场**、greedy：`pass4` **0.455**；`hp_loss_abs` **15.94** vs 人类 **5.46**；`win` 0.815；`hp_frac` 0.238；药水 0.003/战。
-- 按 act 的 `pass4`：act1 **0.483**（13.48 vs 5.31）、act2 **0.338**（17.12 vs 5.20）、act3 **0.480**（18.91 vs 3.58）、act4 **0.207**（43.91 vs 15.46）。
-- 按房型：MONSTER **0.568**（8.37 vs 3.55）、ELITE **0.240**（27.89 vs 8.00）、BOSS **0.158**（40.22 vs 12.47）。
+- 46M checkpoint、seed-disjoint mix 的 test split **6,852 场**、greedy：`pass4` **0.45549**；`hp_loss_abs` **15.918** vs 人类 **5.463**；`win` 0.815；`hp_frac` 0.238；药水 0.003/战。
+- 按 act 的 `pass4`：act1 **0.4821**（4,814 场，13.49 vs 5.31）、act2 **0.3378**（743，17.11 vs 5.20）、act3 **0.4842**（1,010，18.80 vs 3.58）、act4 **0.2105**（285，43.69 vs 15.46）。
+- 按房型：MONSTER **0.5683**（4,684，8.36 vs 3.55）、ELITE **0.2424**（1,390，27.76 vs 8.00）、BOSS **0.1568**（778，40.26 vs 12.46）。
 - 旧 run 切分的 6,605 场基线是 0.466 / 15.69 / 5.73；新 seed-disjoint 集略难，以 0.455 为准。
 - 这说明 +4 门槛在 act1 精英/Boss 上差距很大；**Phase 0 的 0.5–1M 只做相对改善诊断，不要求立刻达到 70–80% pass4**；Phase 1（5M）再按 act×房型设门槛，精英/Boss 单列。
 - 复核命令（4060 上约 2m38s）：
@@ -102,6 +104,95 @@ python verify/combat_check.py D:/slaythespire-ai/data/sts_human/ai_fights_cards_
   `python examples/silent_a20/eval.py --weights <run>/weights.pt --name <name> --ascensions 20 --modes greedy --seed-file ../data/sts_human/fullrun_seeds_train_1k.txt --out runs/eval_B1k`
   `python examples/silent_a20/eval.py --weights <run>/weights.pt --name <name> --ascensions 20 --modes greedy --seed-file ../data/sts_human/fullrun_seeds_heldout.txt --out runs/eval_D`
 
+### 2.9 1M 诊断结果与 5M 正式训练（2026-12-11）
+
+**1M 诊断**：`runs/silent_a20_combat_cards_46m_probe`，从 46,006,272 checkpoint 起步，mix + seed-disjoint split，+4 HP / 药水成本 0.2，val 每 262k 完整跑到结束。最终 test 6,852 场：
+
+| 指标 | 46M 基线 | 1M 诊断 | 变化 |
+|---|---:|---:|---:|
+| `pass4` | 0.45505 | **0.47388** | **+1.88pt** |
+| `hp_loss_abs` | 15.94 | 15.72 | −0.22 |
+| `win` | 0.815 | 0.816 | +0.1pt |
+| act1 `pass4` | 0.483 | 0.512 | +2.9pt |
+| act2 `pass4` | 0.338 | 0.347 | +0.9pt |
+| act3 `pass4` | 0.480 | 0.466 | −1.4pt |
+| act4 `pass4` | 0.207 | 0.189 | −1.8pt |
+| MONSTER | 0.568 | 0.599 | +3.1pt |
+| ELITE | 0.240 | 0.237 | −0.3pt |
+| BOSS | 0.158 | 0.143 | −1.5pt |
+
+- 验证集 `pass4` 在 262k/524k/786k/1.048M 为 0.4641/0.4709/0.4756/0.4686，不单调；1M test 的增益集中在 act1 普通战，**精英/Boss 没有改善，act3/4 略退化**。+4 gate 未达到（当前仍比人类均值高约 10.3 HP/战），1M 只证明“可以学、方向部分正确”，不足以作为最终 gate 通过。
+- 诊断命令实际配置：`--steps 1000000 --n-envs 2048 --rollout 64 --micro 1024 --token-budget 98304 --seed-copies 2 --lr 1e-4 --hp-margin 4 --potion-weight 0.2`；`--load runs/silent_a20_next_3080ti_cards_50m/weights.pt`。
+
+**5M 正式训练已启动**：`runs/silent_a20_combat_cards_46m_5m`，PID 78043，启动时间 2026-12-11 03:15 UTC；与诊断相同的 mix/split/+4/药水成本，`--steps 5000000 --eval-every 1000000 --save-every 500000`。前两个 iteration 约 3.1k sps、37s update，预计 25–30 分钟；每 1M 做完整 val，结束时做 test。5M 结果出来前不启动 B 整局阶段，也不改 sim core。
+
+### 2.10 5M 正式训练结果（2026-12-11）
+
+- 训练在 31 分钟内到 5,111,808 步（约 3.1k sps）。val 曲线：1M **0.4598** / 2M **0.4618** / 3M **0.4700** / 4M **0.4770** / 5M **0.4808**；HP 15.81 → 15.44；熵 0.720 → 0.547。
+- 5M 权重在 test 6,852 场：`pass4` **0.48351**，`hp_loss_abs` **15.596**，win **0.8125**，potions 0.0025。
+- test 分 act：act1 **0.5312**（4,814 场）、act2 **0.3311**（743）、act3 **0.4554**（1,010）、act4 **0.1754**（285）；分房型：MONSTER **0.6144**、ELITE **0.2338**、BOSS **0.1414**。
+- 同一 test split 的 46M 基线复核：`pass4` **0.45549**，HP **15.918**；act1 **0.4821**（4,814）/ act2 **0.3378**（743）/ act3 **0.4842**（1,010）/ act4 **0.2105**（285）；MONSTER **0.5683** / ELITE **0.2424** / BOSS **0.1568**。
+- 5M 相对基线的变化：act1 **+4.9pt**、act2 **−0.7pt**、act3 **−2.9pt**、act4 **−3.5pt**；MONSTER **+4.6pt**、ELITE **−0.9pt**、BOSS **−1.5pt**。整体 +2.85pt，**全部来自 act1 普通战**；1M probe test 0.47388，5M 只再 +0.96pt。act2–4 与 ELITE/BOSS 的点估计均为负，但按各自样本量（743/1,010/285、1,390/778）未达显著，结论是**没有收益**，不是“显著变差”。
+- +4 gate 仍远未达到：整体 15.60 HP 对人类 5.46，要 ≤9.46 才过；`pass4` 48.4% 对目标 70–80%。**按预注册 gate，5M 不通过，不应把该权重 merge 回 46M，也不应直接开始 B 整局阶段。**
+- 直接结论：单场 PPO + 现有 mix 能把 act1 普通战继续压低（MONSTER 0.614），但学不到精英/Boss 的 HP 效率；act2–4 覆盖不足和精英/Boss 样本权重是下一层瓶颈，不是再加 HP 惩罚或再拉长训练。下一步应先做 act×房型加权/分层采样，并用固定 RNG seed + 1–2M 早停重跑，确认精英/Boss 不退化后再谈 merge。
+
+### 2.11 分层 + 固定种子 2M（2026-12-11 启动）
+
+5M 的 gate 失败说明继续拉长同一分布没有意义。下一轮改成 **act×房型分层采样 + 固定 RNG seed + val 早停**，预算 2M：
+
+- 代码：`train_combat.py` 新增 `--seed`、`--stratify act_room`、`--target-json`、`--patience`/`--min-delta`/`--min-steps`；每个 PPO iteration 用 `StratifiedSampler` 重采样 2,048 个场景，写 `best.pt`（最佳 val `pass4`）。
+- 默认目标：act1 M/E/B = .30/.15/.08，act2 = .08/.08/.05，act3 = .06/.08/.06，act4 = .03/.03；即 act1 53%、act2 21%、act3 20%、act4 6%，MONSTER 44% / ELITE 34% / BOSS 22%。源数据约 75% MONSTER、10% BOSS，目标显著提高精英/Boss 和 act2–4。
+- 运行：`runs/silent_a20_combat_cards_46m_strat2m`，`--steps 2000000 --eval-every 250000 --save-every 500000 --patience 4 --min-delta 0.0005 --min-steps 1000000 --seed 20261211`；从 46,006,272 checkpoint 起步。
+- 131k smoke 通过：`pass4 0.4552`（1 iteration，符合预期），`tokens 82.6`、`micro_min 11`；重场景（act3/4 人类牌组）使 token budget 切出更小 micro-batch，速度约 2.4k sps，未 OOM。
+- 2M 实际 val `pass4`：262k .4569 / 524k .4607 / 786k .4595 / 1.048M .4632 / 1.31M **.4673（best）** / 1.57M .4627 / 1.83M .4647 / 2.097M .4660；HP 15.84 → 15.21。
+- **best.pt（1,310,720 步）test 6,852**：`pass4` **0.47534**，HP **15.386**，win **0.8231**；act1 **0.5091** / act2 **0.3230** / act3 **0.4960** / act4 **0.2281**；MONSTER **0.5914** / ELITE **0.2576** / BOSS **0.1658**。
+- 对比 46M test 基线（0.4555 / 15.918；ELITE .2424 / BOSS .1568）：整体 **+1.98pt / −0.53 HP**；**ELITE +1.5pt、BOSS +0.9pt、act3 +1.2pt、act4 +1.8pt**，但 act2 −1.5pt、act1 仍低于 5M。对比 5M 的 test（0.4835 / 15.596；ELITE .2338 / BOSS .1414）：2M-best 整体低 0.8pt，但 **HP 更好、精英/Boss 和 act3/4 更好**；方向是对的，只是总量还不够。
+- 预注册 +4 gate 仍未通过（15.39 HP vs 9.46，`pass4` 47.5% vs 70–80%），因此仍不 merge。下一轮从 best.pt 继续 2M（新 seed，保持同一 target），验证“更长分层训练”是否能把整体 `pass4` 推过 5M 且保留精英/Boss 收益。
+- 续训 `runs/silent_a20_combat_cards_46m_strat2m_cont`（seed 20261212，从 1,310,720 步 best.pt 起）：val 262k .46818 / 524k .46803 / 786k .47031 / 1.048M .47107 / 1.31M .46468 / 1.57M .46498 / 1.83M .47077 / **2.097M .47549（best）**；HP 15.35 → **15.05**。
+- **续训 best.pt test 6,852**：`pass4` **0.48219**，HP **15.047**，win **0.8294**；act1 .5137 / act2 .3311 / act3 **.5139** / act4 **.2316**；MONSTER .6001 / ELITE **.2590** / BOSS **.1710**。
+- 对比 5M test（0.48351 / 15.596 / win .8125；ELITE .2338 / BOSS .1414）：整体仅 **−0.13pt**，但 HP **−0.55**、win **+1.7pt**、act3 **+5.9pt**、act4 **+5.6pt**、ELITE **+2.5pt**、BOSS **+3.0pt**；代价是 act1 −1.8pt。**分层续训基本在整体持平的条件下修好了 5M 的精英/Boss、act3/4 和 HP 结构。**
+- +4 gate 仍未达到（15.05 vs 9.46，`pass4` 48.2% vs 70–80%），所以按预注册 gate 仍不 merge。但当前最佳候选已从 5M 换成 `strat2m_cont/best.pt`；若要做 B 整局，应先做 B1k 小规模 paired 诊断，而不是直接开 2.3M。
+
+### 2.12 从分层续训 best 再跑 5M（2026-12-11 启动）
+
+用户决定从当前最佳 `runs/silent_a20_combat_cards_46m_strat2m_cont/best.pt`（绝对约 3,407,872 步，val `pass4` .47549，test .48219 / HP 15.047）继续战斗专训 5M：
+
+- 输出 `runs/silent_a20_combat_cards_46m_strat_cont5m`；同一 mix/split、同一 act×房型 target、`--hp-margin 4 --potion-weight 0.2`。
+- `--steps 5000000 --seed 20261213 --stratify act_room --eval-every 500000 --save-every 1000000 --patience 4 --min-delta 0.0005 --min-steps 2000000`。
+- 目标：确认分层收益能否在更长训练下继续提高整体 `pass4`，同时保留 ELITE/BOSS、act3/4 与 HP 优势；最终按 best.pt 做 test，gate 仍以 +4/70–80% 判定。
+- 2026-12-11 07:23 UTC 启动；加载 step 2,097,152（相对续训目录），source counts 与 target 正常。
+- val：524k .4657 / HP 15.18，1.048M .4695 / HP 15.06，1.57M .4706 / HP 15.08，2.097M .4694，2.62M .4767 / HP 14.93，3.15M .4773 / HP 14.98，3.67M .4802 / HP 14.82，**4.06M .4826（best） / HP 14.85**，ELITE .2244、BOSS .1749、act3 .5072；5M 末 eval .4770，best 保留在 4.06M。
+- **5M best.pt test 6,852**：`pass4` **0.49168**，HP **14.788**，win **0.8363**；act1 .5214 / act2 .3553 / act3 **.5248** / act4 **.2281**；MONSTER .6093 / ELITE **.2719** / BOSS **.1761**。
+- 对比旧 5M（0.48351 / 15.596 / ELITE .2338 / BOSS .1414）：整体 **+0.82pt**、HP **−0.81**、win **+2.4pt**、act3 **+6.9pt**、ELITE **+3.8pt**、BOSS **+3.5pt**。这是新的最佳。
+- +4 gate 仍未过（14.79 vs 9.46，`pass4` 49.2% vs 70–80%），但方向连续正确；从该 5M best 再启动 5M 续训（到 10M 量级，`runs/silent_a20_combat_cards_46m_strat_cont10m`，seed 20261214）。
+- **10M 量级续训结果（2026-12-11 08:35 UTC）**：val 在 1.048M 达到 `.48706` 后连续 4 次未改善，早停于相对 3.01M（绝对链约 10.5M 步）；best.pt 保留在相对 1.048M。**best.pt test 6,852：`pass4` 0.50277**，HP **14.526**，win .8339；act1 .5320 / act2 .3647 / act3 .5307 / act4 **.2702**；MONSTER .6204 / ELITE **.2827** / BOSS **.1877**。
+- 对比上一 5M best（0.49168 / 14.788 / ELITE .2719 / BOSS .1761）：整体 **+1.11pt**、HP **−0.26**、ELITE +1.1pt、BOSS +1.2pt、act4 +4.2pt，几乎全部分桶都改善。**这是新的最佳候选**。
+- +4 gate 仍未达到（14.53 vs 9.46，`pass4` 50.3% vs 70–80%），所以仍不 merge；下一步若要继续，应做 **B1k 整局 paired 诊断**确认 floor，而不是无限加战斗步数。
+
+### 2.13 B1k 整局 paired 诊断（2026-12-11）
+
+用 `fullrun_seeds_train_1k.txt` 的同一 1,000 个 B seed，A20 greedy，paired 比较：
+
+| 指标 | 46M baseline | 10M combat merged | 差 |
+|---|---:|---:|---:|
+| mean floor | **16.099** | 15.429 | **−0.670** |
+| median floor | 16 | 16 | 0 |
+| paired floor 95% CI | — | — | **[−1.119, −0.221]** |
+| seed 变好/变差/持平 | — | — | 296 / 364 / 340 |
+| act1 死亡 | 651 | 693 | +42 |
+| act2 到达 | 345 | 302 | −43 |
+| skip 率 | 0.0768 | **0.0293** | −4.8pt |
+| deck | 22.22 | 22.47 | +0.25 |
+| fights | 8.95 | 8.67 | −0.28 |
+| turns | 31.45 | 29.62 | −1.83 |
+| win | 0 | 0 | 0 |
+
+**结论：B1k paired 失败。** 单场 test 的 `pass4 0.50277` 没有转成整局 floor；merged 权重在训练 seed 上就掉了 0.67 层，且更多死在 act1、更少到达 act2。合并后的 skip 率从 7.7% 降到 2.9%，说明单场战斗微调改变了整局的 OOC/抓牌行为（更倾向抓牌），而不是只改战斗动作。B1k 是训练集，连训练集都退化，不能再用 D/777 解释为泛化问题。
+
+因此：**不 merge、不启动 B 长训**。下一步如果要继续，必须把整局 OOC/BC prior、W head 或全局长策略纳入训练，或做“只合并部分层/加 KL 约束”的 merge，而不是把纯单场 PPO agent 直接替换进 46M。
+
+产物：merged 权重 `runs/silent_a20_next_3080ti_cards_50m_strat10m_merge_20261211/`；baseline/merged 逐 seed 结果 `runs/eval_B1k_46m/eval_seeds.jsonl` 和 `runs/eval_B1k_strat10m/eval_seeds.jsonl`；汇总 `runs/b1k_paired_summary.json`。
+
 ## 旧种子整局再训练（training-set 曲线）
 
 - 在 **B = 战斗专训种子 + 一部分以前用过但未进专训的种子**（`fullrun_seeds_train.txt`，14,674）上，从战斗专训权重做整局 PPO；同一批 B 上 paired 比较战斗专训前后的 floor。B-only 预算约 **2.3M 步**；5M 需 `--cycle-to` 重复 seed 或接受回落到未指定 seed。
@@ -113,15 +204,15 @@ python verify/combat_check.py D:/slaythespire-ai/data/sts_human/ai_fights_cards_
 
 - 没有 elite/Boss 加权采样，也没有 act/encounter 分层拆分；`ai_fights.py` 输出的频率就是训练中的频率。
 - 没有单场 modifier 随机化选项；目前场景默认 vanilla。`seed-copies` 只改变同一场景的 RNG。
-- `train_combat.py --eval-only` 不是完整战斗集评估，需补可靠的逐场终止评估后再把 held-out 指标当 gate。
+- `train_combat.py` 的完整评估已补：`evaluate()` 每场跑到终止/截断并按 scenario 去重；`--eval-only` 可用于 held-out gate。剩余是 act/room 的分层报告与 95% 置信区间。
 - `play_hybrid.py` 可做战斗策略与局外策略的抽样混合 sanity check，但要求 CUDA，且不是 `eval.py` 的固定种子 paired 协议；只能辅助观察。
 - 单场训练没有整局的 BC prior/OOC 规则，也不会训练 W head 的辅助目标；这不妨碍它作为 combat policy 微调，但须用全局评估判断副作用。
-- `combat_env.py` 目前 metrics 只存 `hp_loss/max_hp`、药水和 cost，没有绝对 HP、`human_hp_loss` 和 `pass4`；`train_combat.py` 没有 `--hp-margin 4` 门槛项。要按 +4 做 gate/reward，先补 `hp_loss_abs`、`human_hp_loss_abs`、`pass4` 和门槛惩罚。
+- `combat_env.py` 已记录绝对 HP、`human_hp_loss_abs`、`pass4`，`train_combat.py` 已有 `--hp-margin 4` 门槛惩罚；本轮结论是**门槛本身没有让精英/Boss 改善**，需要场景加权而不是再加一层 HP 奖励。
 - 药水阈值虽然放弃，但 `potion_weight`（默认 0.2）应保留为训练成本；建议不要把它设成 0。
 
 ## 推荐判断
 
-因此，**先补足评估闭环与 +4/pass4 指标，再从本轮新 checkpoint 做 0.5–1M 诊断；+4 不是宽松门槛（需 −1.1 HP/战）**。场景主体用 AI 自身真实 A20 记录，真人场景可作为辅助覆盖/对照，不作为唯一训练数据；精英/Boss 重加权应由数据/采样机制显式实现，不能通过改 `r_*` 来假装实现。旧战斗专项的 14.4–14.5 floor 结果来自旧权重与旧奖励设置，只能作为历史参照，不是本轮新配置的对照基线。
+评估闭环与 +4/pass4 指标已补齐；1M 诊断和 5M 正式验证都已完成（2.9–2.10），**+4 gate 未通过**：整体仍是 15.6 HP vs 人类 5.46，增益只来自 act1 普通战。下一步不应继续拉长训练或再加 HP 惩罚，而是用 **act×房型加权/分层采样**补精英/Boss 和 act2–4，并用固定 RNG seed + 1–2M 早停重跑；B/D 整局阶段等 gate 通过后再启动。场景主体仍用 AI 自身真实 A20 记录，真人场景只作辅助覆盖；精英/Boss 重加权必须由数据/采样机制显式实现，不能通过改 `r_*` 假装实现。旧战斗专项的 14.4–14.5 floor 结果来自旧权重与旧奖励设置，只能作为历史参照。
 
 ## 相关实现
 

@@ -39,4 +39,4 @@
 
 ## 当前状态
 
-3080 Ti 新默认配置 A20 run 已停止于 **46,792,704 步**；最后 checkpoint 为 **46,006,272 步**。当前下一步是 A20 战斗专项。完整口径见 [PROGRESS.md](PROGRESS.md) 和 [战斗专项方案](audit/combat_training_next_steps_2026-12-10.md)。
+3080 Ti 新默认配置 A20 run 已停止于 **46,792,704 步**；最后 checkpoint 为 **46,006,272 步**。A20 战斗专项单场 test 已提升到 **0.50277 / HP 14.526**（10M 量级 best，`runs/silent_a20_combat_cards_46m_strat_cont10m/best.pt`），但 **B1k 整局 paired 失败**：46M baseline mean floor 16.099 vs merged 15.429，delta **−0.670**，95% CI [−1.119, −0.221]；merged 更多死在 act1、skip 率 2.9% vs 7.7%。因此**不 merge、不启动 B 长训**；单场收益没有转成整局收益。下一步需引入整局 OOC/BC prior、W head 或带 KL 约束的部分层 merge，而不是直接替换 agent。完整口径见 [PROGRESS.md](PROGRESS.md) 和 [战斗专项方案 2.13](audit/combat_training_next_steps_2026-12-10.md)。
