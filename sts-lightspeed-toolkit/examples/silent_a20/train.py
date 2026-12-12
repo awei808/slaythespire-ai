@@ -39,7 +39,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from sts_rl import RewardConfig, RunArchive, RunStats, StsVecEnv  # noqa: E402
 
-from agent import EmbedAgent, no_unpick, token_keep  # noqa: E402
+from agent import ACT_CHOICE, EmbedAgent, no_unpick, token_keep  # noqa: E402
 from graphs import GraphedPolicy  # noqa: E402
 from ooc import CardPrior, OOC, SoftBCPrior  # noqa: E402
 from ppo import macro_update, selftest, update  # noqa: E402
@@ -189,6 +189,23 @@ def keep_awake():
         print("idle sleep off while this runs" if ok else "could not ask the system to stay awake", flush=True)
 
 
+def load_select(path):
+    """Select-screen states + the teacher's first card slot (DISCARD and RETAIN) for the select head / policy BC."""
+    d = Path(path)
+    z = np.load(d / "select_states.npz")
+    obs, mask = z["obs"], z["mask"]
+    keep, labels = [], []
+    for i, line in enumerate(open(d / "labels.jsonl", encoding="utf-8")):
+        r = json.loads(line)
+        best = r.get("best") or []
+        if r.get("task") in ("discard", "retain") and len(best) == 1:
+            keep.append(i)
+            labels.append(int(best[0]))
+    if not keep:
+        return None
+    return obs[keep], mask[keep], labels
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", default="runs/silent_a20_tree")
@@ -268,6 +285,14 @@ def main():
     ap.add_argument("--w-lr", type=float, default=1e-3, help="learning rate of the macro-W readout")
     ap.add_argument("--w-epochs", type=int, default=1, help="passes over the labelled OOC samples per W update")
     ap.add_argument("--w-batch", type=int, default=512, help="samples per macro-W forward/backward")
+    ap.add_argument("--select-data", default=None,
+                    help="directory with select_states.npz + labels.jsonl for the auxiliary select head")
+    ap.add_argument("--select-every", type=int, default=2, help="iterations between auxiliary select updates")
+    ap.add_argument("--select-batch", type=int, default=64)
+    ap.add_argument("--select-lr", type=float, default=3e-4)
+    ap.add_argument("--select-bc", type=float, default=0.0,
+                    help="weight of a policy cross-entropy on the select states (scripted RETAIN/DISCARD labels); "
+                         "0 = only the auxiliary select head is trained")
     for key, kind in (("n-envs", int), ("rollout", int), ("epochs", int), ("minibatch", int), ("lr", float), ("gamma", float),
                       ("lam", float), ("clip", float), ("ent", float), ("vf", float)):
         ap.add_argument("--" + key, type=kind, default=None, help="overrides config.json")
@@ -351,6 +376,12 @@ def main():
     agent = EmbedAgent(**cfg["model"]).to(device)
     opt = torch.optim.Adam(agent.parameters(), lr=tr["lr"], eps=1e-5)
     opt_w = torch.optim.Adam(agent.w.parameters(), lr=a.w_lr, eps=1e-5) if a.w_every > 0 else None
+    sel = load_select(a.select_data) if a.select_data else None
+    if sel is not None and agent.select is None:
+        ap.error("--select-data needs a config with model.select_head=true")
+    sel_opt = torch.optim.Adam(agent.select.parameters(), lr=a.select_lr, eps=1e-5) if sel is not None else None
+    bc_opt = (torch.optim.Adam(agent.parameters(), lr=a.select_lr, eps=1e-5)
+              if (sel is not None and a.select_bc > 0) else None)
     graphs = GraphedPolicy(agent, amp) if (a.compact and not a.no_graphs and device.type == "cuda") else None
     step, resets = 0, 0
     resumed_seed_state, resumed_seed_file = None, None
@@ -510,6 +541,25 @@ def main():
             for t in range(T):                       # the normaliser moves between rollouts, never inside one
                 agent.norm.update(torch.as_tensor(ro.obs[t], device=device))
             step, it = step + T * n, it + 1
+            sel_loss = None
+            bc_loss = None
+            if sel is not None and it % a.select_every == 0:
+                n_sel = min(a.select_batch, len(sel[2]))
+                idx = np.random.randint(0, len(sel[2]), n_sel)
+                o_s = torch.as_tensor(sel[0][idx], device=device)
+                m_s = torch.as_tensor(sel[1][idx], dtype=torch.bool, device=device)
+                y_s = torch.as_tensor([sel[2][j] for j in idx], device=device)
+                scores = agent.select_scores(o_s, m_s)
+                sel_loss = torch.nn.functional.cross_entropy(scores, y_s)
+                sel_opt.zero_grad(set_to_none=True)
+                sel_loss.backward()
+                sel_opt.step()
+                if bc_opt is not None:
+                    dist_s, _ = agent.dist_value(o_s, m_s, keep=token_keep(o_s) if a.compact else None)
+                    bc_loss = torch.nn.functional.cross_entropy(dist_s.logits, ACT_CHOICE + y_s)
+                    bc_opt.zero_grad(set_to_none=True)
+                    (a.select_bc * bc_loss).backward()
+                    bc_opt.step()
             w_mae = None
             if opt_w is not None and it % a.w_every == 0:
                 w_mae = macro_update(agent, opt_w, ro, device, compact=a.compact,
@@ -526,6 +576,10 @@ def main():
                    "pg": m[0], "vl": m[1], "ent": m[2], "kl": m[3], "clipfrac": m[4]}
             if seed_file_seeds is not None:
                 row["seed_pool_left"] = env.seed_pool_size()   # a seed-file run: how much of the explicit pool remains
+            if sel_loss is not None:
+                row["select_loss"] = float(sel_loss)
+            if bc_loss is not None:
+                row["select_bc_loss"] = float(bc_loss)
             if opt_w is not None:
                 row["w_n"] = int(ro.w_mask.sum())
                 if w_mae is not None:
