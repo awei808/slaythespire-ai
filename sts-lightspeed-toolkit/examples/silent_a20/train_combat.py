@@ -8,6 +8,11 @@ the fight; the episode ends with the fight.  The reward compares the player's hp
 record for that fight (human_fights.py), with a win/loss bonus, a small per-step cost and a threshold penalty for
 absolute HP lost beyond ``human_hp_loss + --hp-margin`` (default 4).  Evaluation plays every scenario of the split to
 an end and reports one fight per scenario, including absolute HP loss and the pass4 fraction by act and encounter.
+
+``--seed`` fixes Python/numpy/torch and the sampler.  ``--stratify act_room`` resamples the training batch each PPO
+iteration from the DEFAULT_TARGET act x room distribution (or ``--target-json``), which oversamples elite/boss and
+act2-4.  ``--patience``/``--min-delta`` stop on a plateau of validation ``pass4`` and write ``best.pt``; the final
+``weights.pt`` remains the last step, so use ``best.pt`` for the gate and merge.
 """
 import argparse
 import json
@@ -76,6 +81,74 @@ def copies(rows, n):
             x["seed"] = (int(x["seed"]) ^ (0x9E3779B97F4A7C15 * (k + 1))) & ((1 << 64) - 1)
             out.append(x)
     return out
+
+
+# act x room target.  Room ids follow native.ROOM_NAMES: 3=ELITE, 4=MONSTER, 6=BOSS.
+# The mix is 73% act1 and 75% MONSTER; this table deliberately keeps act1 common but lifts
+# act2-4 and elite/boss so the policy sees the fights that the full-run eval actually loses.
+DEFAULT_TARGET = {
+    (1, 4): 0.30, (1, 3): 0.15, (1, 6): 0.08,
+    (2, 4): 0.08, (2, 3): 0.08, (2, 6): 0.05,
+    (3, 4): 0.06, (3, 3): 0.08, (3, 6): 0.06,
+    (4, 3): 0.03, (4, 6): 0.03,
+}
+ROOM_ID = {3: "ELITE", 4: "MONSTER", 6: "BOSS"}
+
+
+class StratifiedSampler:
+    """Sample a fixed-size batch from act x room cells with target proportions.
+
+    Training with ``CombatEnv.install`` every PPO iteration avoids materialising a huge duplicated scenario list:
+    the sampler returns ``n`` indices (with replacement) and the native batch starts those fights.  Indices refer to
+    the already seed-copied train rows.
+    """
+
+    def __init__(self, rows, target, seed=0):
+        self.rng = np.random.default_rng(int(seed))
+        groups = {}
+        for i, r in enumerate(rows):
+            key = (int(r.get("act", 0)), int(r.get("room", 0)))
+            groups.setdefault(key, []).append(i)
+        keys = [k for k in sorted(target) if k in groups]
+        missing = [k for k in sorted(target) if k not in groups]
+        if not keys:
+            raise ValueError("stratify target has no cells present in train rows")
+        if missing:
+            print("stratify: target cells missing from train, dropping " + ", ".join(map(str, missing)), flush=True)
+        p = np.asarray([float(target[k]) for k in keys], np.float64)
+        if not np.isfinite(p).all() or (p <= 0).any():
+            raise ValueError("stratify target weights must be finite and > 0")
+        p /= p.sum()
+        self.keys, self.groups, self.p = keys, {k: np.asarray(groups[k], np.int64) for k in keys}, p
+        print("stratify target: " + " ".join(
+            f"act{k[0]}/{ROOM_ID.get(k[1], k[1])}={v:.3f}" for k, v in zip(keys, p)), flush=True)
+        print("stratify source: " + " ".join(
+            f"act{k[0]}/{ROOM_ID.get(k[1], k[1])}={len(self.groups[k])}" for k in keys), flush=True)
+
+    def sample(self, n):
+        counts = self.rng.multinomial(int(n), self.p)
+        parts = [self.rng.choice(self.groups[k], size=int(c), replace=True) for k, c in zip(self.keys, counts) if c]
+        idx = np.concatenate(parts) if parts else np.empty(0, np.int64)
+        self.rng.shuffle(idx)
+        if len(idx) != n:
+            raise RuntimeError(f"stratified sampler produced {len(idx)} rows, expected {n}")
+        return idx
+
+
+def load_target(path):
+    if not path:
+        return DEFAULT_TARGET
+    x = json.load(open(path, encoding="utf-8"))
+    target = {}
+    for k, v in x.items():
+        if isinstance(v, dict):
+            a = int(k)
+            for room, w in v.items():
+                target[(a, int(room))] = float(w)
+        else:
+            a, room = (int(z) for z in str(k).split(","))
+            target[(a, room)] = float(v)
+    return target
 
 
 @torch.no_grad()
@@ -163,6 +236,16 @@ def main():
     ap.add_argument("--eval-iters", type=int, default=0,
                     help="cap on steps per evaluation chunk (0: max_steps + 8, enough for every fight to end)")
     ap.add_argument("--save-every", type=int, default=1_000_000)
+    ap.add_argument("--seed", type=int, default=0, help="global random seed (torch/numpy/python and sampler)")
+    ap.add_argument("--stratify", choices=("none", "act_room"), default="none",
+                    help="resample the training batch each PPO iteration: act_room enables the weighted target")
+    ap.add_argument("--target-json", default="", help="optional act-room weight JSON; default is DEFAULT_TARGET")
+    ap.add_argument("--patience", type=int, default=0,
+                    help="stop after this many non-improving val pass4 evals (0 disables)")
+    ap.add_argument("--min-delta", type=float, default=0.0,
+                    help="minimum val pass4 improvement to reset patience")
+    ap.add_argument("--min-steps", type=int, default=0,
+                    help="do not early-stop before this many steps")
     ap.add_argument("--max-hours", type=float, default=0.0)
     ap.add_argument("--eval-only", action="store_true")
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
@@ -170,6 +253,11 @@ def main():
     if not a.load:
         ap.error("--load is required, e.g. runs/silent_a20_next_3080ti_cards_50m/weights.pt")
 
+    random.seed(a.seed)
+    np.random.seed(a.seed)
+    torch.manual_seed(a.seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(a.seed)
     rows = load_scenarios(a.data)
     if a.split_json:
         tr, va, te = split_from_file(rows, a.split_json)
@@ -194,22 +282,30 @@ def main():
         print("eval", json.dumps(ev), flush=True)
         return
 
-    train_env = CombatEnv(copies(tr, a.seed_copies), n=a.n_envs, threads=16, max_steps=200, record=False,
+    train_rows = copies(tr, a.seed_copies)
+    train_env = CombatEnv(train_rows, n=a.n_envs, threads=16, max_steps=200, record=False,
                           cost_weight=a.cost_weight, potion_weight=a.potion_weight, win_bonus=a.win_bonus,
                           hp_margin=a.hp_margin, hp_penalty=a.hp_penalty)
+    target = load_target(a.target_json) if a.stratify == "act_room" else None
+    sampler = StratifiedSampler(train_rows, target, a.seed) if target is not None else None
     T, n = a.rollout, a.n_envs
     ro = Rollout(T, n, device)
     opt = torch.optim.Adam(agent.parameters(), lr=a.lr, eps=1e-5)
     tr_cfg = {"epochs": a.epochs, "minibatch": a.minibatch, "clip": a.clip, "vf": a.vf, "ent": a.ent,
               "lr": a.lr, "gamma": a.gamma, "lam": a.lam,
               "cost_weight": a.cost_weight, "win_bonus": a.win_bonus, "potion_weight": a.potion_weight,
-              "hp_margin": a.hp_margin, "hp_penalty": a.hp_penalty}
+              "hp_margin": a.hp_margin, "hp_penalty": a.hp_penalty,
+              "seed": a.seed, "stratify": a.stratify,
+              "target": {f"{k[0]},{k[1]}": float(v) for k, v in (target or {}).items()}}
     logf = open(out / "log.jsonl", "a", buffering=1)
     step, it, t_start = 0, 0, time.perf_counter()
     next_eval, next_save = a.eval_every, a.save_every
+    best_score, best_step, stale, stop_early = float("-inf"), 0, 0, False
     try:
         while step < a.steps:
             agent.eval()
+            if sampler is not None:
+                train_env.install(sampler.sample(n))
             t0 = time.perf_counter()
             with torch.no_grad():
                 for t in range(T):
@@ -259,6 +355,18 @@ def main():
                                        greedy=True)
                 print("eval", json.dumps(row["eval"]), flush=True)
                 next_eval += a.eval_every
+                score = float(row["eval"].get("pass4", 0.0))
+                if score > best_score + a.min_delta:
+                    best_score, best_step, stale = score, step, 0
+                    torch.save({"agent": agent.state_dict(), "steps": step, "model": ck["model"],
+                                "training": tr_cfg, "ascension": 20,
+                                "eval": {k: row["eval"][k] for k in ("pass4", "hp_loss_abs", "win")}},
+                               out / "best.pt")
+                else:
+                    stale += 1
+                row["best_pass4"], row["best_step"] = best_score, best_step
+                if a.patience and stale >= a.patience and step >= a.min_steps:
+                    stop_early = True
             logf.write(json.dumps(row) + "\n")
             if step >= next_save:
                 torch.save({"agent": agent.state_dict(), "steps": step, "model": ck["model"],
@@ -269,6 +377,10 @@ def main():
                             "ascension": 20}, out / "train_state.pt")
                 next_save += a.save_every
             print(json.dumps({k: row[k] for k in row if k != "eval"}), flush=True)
+            if stop_early:
+                print(f"early stop: no val pass4 improvement for {stale} evals "
+                      f"(best {best_score:.5f} @ {best_step})", flush=True)
+                break
             if (out / "STOP").is_file():
                 (out / "STOP").unlink()
                 print("STOP found: stopping with everything saved", flush=True)
