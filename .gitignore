@@ -23,3 +23,15 @@ __pycache__/
 /pack/p2_amd/
 /pack/p1_amd.tar.gz
 /pack/p2_amd.tar.gz
+
+# 本机 Agent 会话数据（plans、pylibs、实例镜像等，不入库）
+/.zcode/
+
+# 本地实验数据与传输产物（脚本入库，数据不入库；结论见 audit/）
+/pack/sync/
+/pack/3080ti_src.tar.gz
+/pack/*.jsonl
+/pack/*_summary.json
+/pack/act1_behavior.json
+/pack/ooc_diag.json
+/pack/card_select_probe_*.json
