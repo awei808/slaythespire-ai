@@ -1,0 +1,224 @@
+{
+ "version": "v2",
+ "columns": [
+  "poison_mult",
+  "retain_n",
+  "draw_turn",
+  "discard_turn",
+  "gen_shiv",
+  "gen_shiv_turn",
+  "next_skill_twice",
+  "empty_draw_only",
+  "block_per_card",
+  "poison_turn",
+  "intangible_turns",
+  "on_discard",
+  "shiv_bonus",
+  "shiv_from_discard",
+  "poison_explode",
+  "retain_block",
+  "poison_on_attack",
+  "double_damage_next",
+  "next_card_free",
+  "copy_next",
+  "energy_next",
+  "block_next",
+  "thorns",
+  "discard_all",
+  "draw_to_hand",
+  "str_down",
+  "str_down_x"
+ ],
+ "spec": {
+  "Catalyst": {
+   "poison_mult": [
+    2,
+    3
+   ]
+  },
+  "Well-Laid Plans": {
+   "retain_n": [
+    1,
+    2
+   ]
+  },
+  "Tools of the Trade": {
+   "draw_turn": [
+    1,
+    1
+   ],
+   "discard_turn": [
+    1,
+    1
+   ]
+  },
+  "Blade Dance": {
+   "gen_shiv": [
+    3,
+    4
+   ]
+  },
+  "Cloak and Dagger": {
+   "gen_shiv": [
+    1,
+    1
+   ]
+  },
+  "Infinite Blades": {
+   "gen_shiv_turn": [
+    1,
+    1
+   ]
+  },
+  "Burst": {
+   "next_skill_twice": [
+    1,
+    1
+   ]
+  },
+  "Grand Finale": {
+   "empty_draw_only": [
+    1,
+    1
+   ]
+  },
+  "After Image": {
+   "block_per_card": [
+    1,
+    1
+   ]
+  },
+  "Noxious Fumes": {
+   "poison_turn": [
+    2,
+    3
+   ]
+  },
+  "Wraith Form": {
+   "intangible_turns": [
+    2,
+    3
+   ]
+  },
+  "Reflex": {
+   "on_discard": [
+    1,
+    1
+   ]
+  },
+  "Tactician": {
+   "on_discard": [
+    1,
+    1
+   ]
+  },
+  "Sneaky Strike": {
+   "on_discard": [
+    1,
+    1
+   ]
+  },
+  "Eviscerate": {
+   "on_discard": [
+    1,
+    1
+   ]
+  },
+  "Accuracy": {
+   "shiv_bonus": [
+    3,
+    4
+   ]
+  },
+  "Storm of Steel": {
+   "shiv_from_discard": [
+    1,
+    1
+   ]
+  },
+  "Corpse Explosion": {
+   "poison_explode": [
+    1,
+    1
+   ]
+  },
+  "Blur": {
+   "retain_block": [
+    1,
+    1
+   ]
+  },
+  "Envenom": {
+   "poison_on_attack": [
+    1,
+    1
+   ]
+  },
+  "Phantasmal Killer": {
+   "double_damage_next": [
+    1,
+    1
+   ]
+  },
+  "Setup": {
+   "next_card_free": [
+    1,
+    1
+   ]
+  },
+  "Nightmare": {
+   "copy_next": [
+    3,
+    4
+   ]
+  },
+  "Outmaneuver": {
+   "energy_next": [
+    2,
+    3
+   ]
+  },
+  "Dodge and Roll": {
+   "block_next": [
+    4,
+    6
+   ]
+  },
+  "Caltrops": {
+   "thorns": [
+    3,
+    5
+   ]
+  },
+  "Calculated Gamble": {
+   "discard_all": [
+    1,
+    1
+   ]
+  },
+  "Expertise": {
+   "draw_to_hand": [
+    6,
+    7
+   ]
+  },
+  "Piercing Wail": {
+   "str_down": [
+    6,
+    8
+   ]
+  },
+  "Malaise": {
+   "str_down_x": [
+    1,
+    1
+   ]
+  }
+ },
+ "shape": [
+  2,
+  371,
+  27
+ ],
+ "source": "sim/include/constants/CardFacts.h + Silent card text"
+}

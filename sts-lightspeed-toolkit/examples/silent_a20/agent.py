@@ -90,9 +90,14 @@ def no_unpick(o, m):
     return m
 
 
-def card_facts():
-    """[2 * (ids + 1), facts]: index id + (ids + 1) * upgraded with id 0 = no card; each column scaled to at most 1."""
+def card_facts(extra=None):
+    """[2 * (ids + 1), facts]: index id + (ids + 1) * upgraded with id 0 = no card; each column scaled to at most 1.
+
+    ``extra``: a .npy of shape (2, cards, columns) from card_facts_extra.py, appended to the native table."""
     f = np.asarray(N.CARD_FACTS, dtype=np.float32)
+    if extra:
+        from card_facts_extra import load
+        f = np.concatenate([f, load(extra)], 2)
     f = np.concatenate([np.zeros((2, 1, f.shape[2]), np.float32), f], 1).reshape(-1, f.shape[2])
     return torch.from_numpy(f / np.maximum(np.abs(f).max(0), 1))
 
@@ -154,11 +159,11 @@ def quantize(keep):
 
 
 class ObsEncoder(nn.Module):
-    def __init__(self, card_vec=CARD_VEC, hand_set=False, choice_set=False, potion_set=False):
+    def __init__(self, card_vec=CARD_VEC, hand_set=False, choice_set=False, potion_set=False, card_extra=None):
         super().__init__()
         self.hand_set, self.choice_set, self.potion_set = hand_set, choice_set, potion_set
         self.card = nn.Embedding(len(N.CARD_NAMES) + 1, card_vec, padding_idx=0)
-        self.register_buffer("facts", card_facts())
+        self.register_buffer("facts", card_facts(card_extra))
         CARD = self.facts.shape[1] + card_vec
         self.relic = nn.Embedding(len(N.RELIC_NAMES) + 1, RELIC_VEC, padding_idx=0)
         self.potion = nn.Embedding(len(N.POTION_NAMES) + 1, POTION_VEC, padding_idx=0)
@@ -210,6 +215,21 @@ class ObsEncoder(nn.Module):
 
     def cards(self, i, up):
         return torch.cat([self.facts[i + self.card.num_embeddings * up.clamp(max=1)], self.card(i)], -1)
+
+    def choice_rows(self, raw, z):
+        """[batch, choice slots, choice_row width]: the same row features the action head scores for every choice."""
+        ids = lambda x: x.long()  # noqa: E731
+        r, q = block(raw, "choices"), block(z, "choices")
+        b, c = (r[..., 0] > 0).nonzero(as_tuple=True)
+        kind, a0 = ids(r[b, c, 0]), ids(r[b, c, 1])
+        is_card = (kind == K_CARD) | (kind == K_MATCH)
+        card = self.cards(a0 * is_card, ids(r[b, c, 2]).clamp(min=0) * is_card)
+        relic = self.relics(a0 * (kind == K_RELIC))
+        potion = self.potions(a0 * (kind == K_POTION))
+        row = self.choice_row(torch.cat([self.kind(kind), card, relic, potion, q[b, c, 1:]], -1))
+        out = row.new_zeros(r.shape[0], r.shape[1], row.shape[-1])
+        out[b, c] = row
+        return out
 
     def relics(self, i):
         return torch.cat([self.relic_facts[i], self.relic(i)], -1)
@@ -695,7 +715,8 @@ class EmbedAgent(nn.Module):
     shared one encoder for both, which runs once when dist_value asks for both outputs."""
 
     def __init__(self, hidden=1024, shared=False, attn=False, card_vec=CARD_VEC, hand_set=False, choice_set=False,
-                 potion_set=False, transformer=False, d_model=256, n_layers=4, n_heads=4, ff_mult=4, dropout=0.0):
+                 potion_set=False, transformer=False, d_model=256, n_layers=4, n_heads=4, ff_mult=4, dropout=0.0,
+                 card_extra=None, select_head=False):
         super().__init__()
         self.norm = RunningNorm(OBS_SIZE)
         assert attn or not choice_set, "choice_set: offered cards are scored by the attention head"
@@ -703,12 +724,12 @@ class EmbedAgent(nn.Module):
         self.slot_blocks = ("hand",) * hand_set + ("monsters",) * (hand_set or potion_set) + ("choices",) * choice_set
         self.potion_set = potion_set
         self.transformer = transformer
-        self.pi_enc = ObsEncoder(card_vec, hand_set, choice_set, potion_set)
+        self.pi_enc = ObsEncoder(card_vec, hand_set, choice_set, potion_set, card_extra)
         size = self.pi_enc.facts.shape[1] + card_vec
         body_size = d_model if transformer else hidden // 2
         self.attn = (DeckAttention(size, body_size, ctx_out=128, numbers=2) if choice_set else
                      DeckAttention(size, self.pi_enc.out_size)) if attn else None
-        self.v_enc = self.pi_enc if shared else ObsEncoder(card_vec, hand_set, choice_set, potion_set)
+        self.v_enc = self.pi_enc if shared else ObsEncoder(card_vec, hand_set, choice_set, potion_set, card_extra)
         self.play = PlayHead(body_size) if hand_set else None
         self.potion = PotionHead(body_size) if potion_set else None
 
@@ -726,11 +747,28 @@ class EmbedAgent(nn.Module):
         # Long-term macro value: predicts the run's final floor / 56 from an out-of-combat state. Trained by a small
         # supervised auxiliary loss on states of runs that ended (train.py --w-every); it is a readout of the same trunk.
         self.w = nn.Linear(body_size, 1)
+        # Auxiliary card-select head: scores every choice slot from the same choice row + trunk context. Trained by a
+        # supervised loss on CARD_SELECT screens (train.py --select-data); not used by the PPO action head yet.
+        self.select = (nn.Sequential(nn.Linear(int(self.pi_enc.choice_row[0].out_features) + body_size, 64),
+                                     nn.ReLU(), nn.Linear(64, 1)) if select_head else None)
         nn.init.orthogonal_(self.pi.weight, 0.01)
         nn.init.zeros_(self.pi.bias)
         nn.init.orthogonal_(self.v.weight, 1.0)
         nn.init.orthogonal_(self.w.weight, 0.01)
         nn.init.zeros_(self.w.bias)
+
+    def select_scores(self, obs, mask=None, keep=None):
+        """[batch, choice slots]: the auxiliary select head's score per choice slot (``None`` head -> raises)."""
+        assert self.select is not None, "build the model with select_head=True"
+        z = self._z(obs)
+        e = self.pi_enc(obs, z)
+        body = self._body(self.pi_body, self.pi_enc, e, obs, z, keep)
+        rows = self.pi_enc.choice_rows(obs, z)
+        ctx = body.unsqueeze(1).expand(-1, rows.shape[1], -1)
+        s = self.select(torch.cat([rows, ctx], -1)).squeeze(-1)
+        if mask is not None:
+            s = s.masked_fill(~mask[:, ACT_CHOICE:ACT_CHOICE + rows.shape[1]], float("-inf"))
+        return s
 
     def _body(self, net, enc, e, obs, z, keep=None):
         return net(e, obs, z, enc, keep) if self.transformer else net(e)
