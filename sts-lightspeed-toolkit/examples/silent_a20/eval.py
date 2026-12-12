@@ -32,10 +32,42 @@ ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(ROOT / "bindings"))
 
-from agent import ACT_DISCARD, ACT_POTION, EmbedAgent, no_unpick, token_keep  # noqa: E402
-from ooc import CardPrior, OOC  # noqa: E402
-from sts_rl import RewardConfig, StsVecEnv  # noqa: E402
+from agent import ACT_CHOICE, ACT_DISCARD, ACT_POTION, EmbedAgent, no_unpick, token_keep  # noqa: E402
+from ooc import CHOICE_OFF, CHOICE_ROWS, CHOICE_W, G_OFF, G_SCREEN, K_CARD, SCREEN_REWARDS, CardPrior, OOC  # noqa: E402
+from sts_rl import RewardConfig, StsVecEnv, native  # noqa: E402
 from sts_rl.seeds import run_seed, seed_string  # noqa: E402
+
+
+def _canon(name):
+    s = str(name or "").lower()
+    return "".join(ch for ch in s if ch.isalnum())
+
+
+class ForceCards:
+    """On a card-reward screen offering one of these cards, keep only those card actions (skip is masked too)."""
+
+    def __init__(self, names):
+        keys = {_canon(x) for x in names.split(",") if x.strip()}
+        self.ids = torch.tensor([i + 1 for i, n in enumerate(native.CARD_NAMES) if _canon(n) in keys], dtype=torch.long)
+        self.names = sorted(keys)
+
+    def apply(self, o, m):
+        if not len(self.ids):
+            return
+        screen = o[:, G_OFF + G_SCREEN].round().long()
+        rows = (screen == SCREEN_REWARDS).nonzero(as_tuple=True)[0]
+        if not len(rows):
+            return
+        c = o[rows, CHOICE_OFF:CHOICE_OFF + CHOICE_ROWS * CHOICE_W].view(-1, CHOICE_ROWS, CHOICE_W)
+        hit = (c[..., 0] == K_CARD) & (c[..., 5] > 0) & torch.isin(c[..., 1].long(), self.ids.to(o.device))
+        for pos in torch.nonzero(hit.any(1)).flatten().tolist():
+            row = int(rows[pos])
+            allowed = [ACT_CHOICE + int(j) for j in torch.nonzero(hit[pos]).flatten().tolist()]
+            allowed = [a for a in allowed if bool(m[row, a])]
+            if not allowed:
+                continue
+            m[row, :] = False
+            m[row, allowed] = True
 
 
 class EnsembleAgent:
@@ -73,8 +105,10 @@ def load_agent(path, device):
 
 @torch.no_grad()
 def evaluate(agent, name, step, ascensions, modes, seeds, chunk, device, amp, compact, out_path, torch_seed,
-             max_steps, combat_agent=None, combat_acts=None, combat_potions="combat", ooc=None):
+             max_steps, combat_agent=None, combat_acts=None, combat_potions="combat", ooc=None, episodes_out=None,
+             force_cards=None):
     f = open(out_path, "w", encoding="utf-8")
+    epf = open(episodes_out, "w", encoding="utf-8") if episodes_out else None
     written = 0
     for asc in ascensions:
         for mode in modes:
@@ -90,6 +124,8 @@ def evaluate(agent, name, step, ascensions, modes, seeds, chunk, device, amp, co
                     m = no_unpick(o, torch.as_tensor(np.asarray(info["mask"]), dtype=torch.bool, device=device))
                     if ooc is not None:
                         ooc.apply(o, m)
+                    if force_cards is not None:
+                        force_cards.apply(o, m)
                     with torch.autocast("cuda", dtype=torch.bfloat16, enabled=(amp and device.type == "cuda")):
                         keep = token_keep(obs) if compact else None
                         dist, _ = agent.dist_value(o, m, keep=keep)
@@ -115,6 +151,9 @@ def evaluate(agent, name, step, ascensions, modes, seeds, chunk, device, amp, co
                         seed = int(ep["seed"])
                         if seed != part[slot]:
                             raise RuntimeError(f"slot {slot}: env seed {seed} != requested {part[slot]}")
+                        if epf is not None:
+                            epf.write(json.dumps({**ep, "eval_asc": asc, "eval_mode": mode},
+                                                 ensure_ascii=False, default=str) + "\n")
                         path = ep.get("path") or []
                         fight_turns = [int(f.get("turns") or 0) for f in path if f.get("fought")]
                         picked = sum(1 for o in ep.get("card_offers", ()) if o.get("picked") is not None)
@@ -139,6 +178,8 @@ def evaluate(agent, name, step, ascensions, modes, seeds, chunk, device, amp, co
                         written += 1
                 print(f"{name} A{asc} {mode:8s} {start + len(part):5d}/{len(seeds)} seeds", flush=True)
     f.close()
+    if epf is not None:
+        epf.close()
     return written
 
 
@@ -159,6 +200,8 @@ def main():
     ap.add_argument("--ooc-top", type=int, default=1, choices=(1, 2, 3),
                     help="--ooc-hp: keep this many BC top cards on a card-reward screen")
     ap.add_argument("--ooc-no-cards", action="store_true", help="--ooc-hp: campfire rule only, no card prior")
+    ap.add_argument("--force-cards", default=None,
+                    help="comma-separated card names; on a reward screen offering one, keep only those card actions")
     ap.add_argument("--name", default=None, help="model name in the JSONL; default: file stem or ensembleK")
     ap.add_argument("--ascensions", default="20", help="comma-separated, e.g. 20 or 0,20")
     ap.add_argument("--modes", default="greedy,sampled", help="comma-separated: greedy,sampled")
@@ -170,6 +213,8 @@ def main():
     ap.add_argument("--chunk", type=int, default=100)
     ap.add_argument("--max-steps", type=int, default=5000)
     ap.add_argument("--out", default="runs/eval")
+    ap.add_argument("--episodes-out", default=None,
+                    help="also write every finished episode dict (card offers, path, ...) as JSONL")
     ap.add_argument("--step", type=int, default=None, help="step recorded in the rows (default: checkpoint step)")
     ap.add_argument("--torch-seed", type=int, default=0)
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
@@ -215,6 +260,7 @@ def main():
                 ap.error(f"missing --ooc-bc checkpoint: {a.ooc_bc}")
             prior = CardPrior(a.ooc_bc, device, top=a.ooc_top)
         ooc_rules = OOC(hp_threshold=a.ooc_hp, card_prior=prior)
+    force_cards = ForceCards(a.force_cards) if a.force_cards else None
     step = a.step if a.step is not None else max(steps)
     name = a.name or (f"ensemble{len(agents)}" if len(agents) > 1 else paths[0].stem)
     if combat_agent is not None and a.name is None:
@@ -262,7 +308,7 @@ def main():
             "combat_weights": [str(p) for p in combat_paths], "combat_acts": combat_acts,
             "combat_potions": a.combat_potions,
             "ooc_hp": a.ooc_hp, "ooc_cards": (None if a.ooc_hp is None else (not a.ooc_no_cards)),
-            "ooc_top": a.ooc_top,
+            "ooc_top": a.ooc_top, "force_cards": (force_cards.names if force_cards else None),
             "modes": modes, "seeds": len(seeds), "seed_base": (None if seed_file is not None else a.seed_base), "chunk": a.chunk,
             "seed_file": seed_meta, "torch_seed": a.torch_seed, "max_steps": a.max_steps,
             "compact": not a.no_compact, "amp": not a.no_amp,
@@ -271,7 +317,7 @@ def main():
     written = evaluate(agent, name, step, ascensions, modes, seeds, a.chunk, device, not a.no_amp,
                        not a.no_compact, out / "eval_seeds.jsonl", a.torch_seed, a.max_steps,
                        combat_agent=combat_agent, combat_acts=combat_acts, combat_potions=a.combat_potions,
-                       ooc=ooc_rules)
+                       ooc=ooc_rules, episodes_out=a.episodes_out, force_cards=force_cards)
     print(f"wrote {written} rows to {out / 'eval_seeds.jsonl'} ({name}, seeds {meta['first_seed']}..{meta['last_seed']})")
 
 
