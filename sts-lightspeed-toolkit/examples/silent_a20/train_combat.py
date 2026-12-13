@@ -94,21 +94,40 @@ DEFAULT_TARGET = {
 }
 ROOM_ID = {3: "ELITE", 4: "MONSTER", 6: "BOSS"}
 
+# source target: human / AI / synthetic fair; used when the expanded mix is source-imbalanced.
+DEFAULT_SOURCE_TARGET = {"human": 0.30, "ai": 0.65, "fair": 0.05}
+
+
+def source_key(r):
+    s = str(r.get("source") or "")
+    if s == "human":
+        return "human"
+    if s.startswith("synthetic"):
+        return "fair"
+    return "ai"
+
+
+def _label(key):
+    if isinstance(key, tuple) and len(key) == 2 and isinstance(key[0], int) and isinstance(key[1], int):
+        return f"act{key[0]}/{ROOM_ID.get(key[1], key[1])}"
+    return str(key)
+
 
 class StratifiedSampler:
-    """Sample a fixed-size batch from act x room cells with target proportions.
+    """Sample a fixed-size batch from target cells with target proportions.
 
     Training with ``CombatEnv.install`` every PPO iteration avoids materialising a huge duplicated scenario list:
     the sampler returns ``n`` indices (with replacement) and the native batch starts those fights.  Indices refer to
-    the already seed-copied train rows.
+    the already seed-copied train rows.  ``key`` selects the cell: act x room (default) or source.
     """
 
-    def __init__(self, rows, target, seed=0):
+    def __init__(self, rows, target, seed=0, key=None):
         self.rng = np.random.default_rng(int(seed))
+        self.key = key or (lambda r: (int(r.get("act", 0)), int(r.get("room", 0))))
         groups = {}
         for i, r in enumerate(rows):
-            key = (int(r.get("act", 0)), int(r.get("room", 0)))
-            groups.setdefault(key, []).append(i)
+            k = self.key(r)
+            groups.setdefault(k, []).append(i)
         keys = [k for k in sorted(target) if k in groups]
         missing = [k for k in sorted(target) if k not in groups]
         if not keys:
@@ -120,10 +139,8 @@ class StratifiedSampler:
             raise ValueError("stratify target weights must be finite and > 0")
         p /= p.sum()
         self.keys, self.groups, self.p = keys, {k: np.asarray(groups[k], np.int64) for k in keys}, p
-        print("stratify target: " + " ".join(
-            f"act{k[0]}/{ROOM_ID.get(k[1], k[1])}={v:.3f}" for k, v in zip(keys, p)), flush=True)
-        print("stratify source: " + " ".join(
-            f"act{k[0]}/{ROOM_ID.get(k[1], k[1])}={len(self.groups[k])}" for k in keys), flush=True)
+        print("stratify target: " + " ".join(f"{_label(k)}={v:.3f}" for k, v in zip(keys, p)), flush=True)
+        print("stratify source: " + " ".join(f"{_label(k)}={len(self.groups[k])}" for k in keys), flush=True)
 
     def sample(self, n):
         counts = self.rng.multinomial(int(n), self.p)
@@ -149,6 +166,13 @@ def load_target(path):
             a, room = (int(z) for z in str(k).split(","))
             target[(a, room)] = float(v)
     return target
+
+
+def load_source_target(path):
+    if not path:
+        return dict(DEFAULT_SOURCE_TARGET)
+    x = json.load(open(path, encoding="utf-8"))
+    return {str(k): float(v) for k, v in x.items()}
 
 
 @torch.no_grad()
@@ -237,9 +261,10 @@ def main():
                     help="cap on steps per evaluation chunk (0: max_steps + 8, enough for every fight to end)")
     ap.add_argument("--save-every", type=int, default=1_000_000)
     ap.add_argument("--seed", type=int, default=0, help="global random seed (torch/numpy/python and sampler)")
-    ap.add_argument("--stratify", choices=("none", "act_room"), default="none",
-                    help="resample the training batch each PPO iteration: act_room enables the weighted target")
-    ap.add_argument("--target-json", default="", help="optional act-room weight JSON; default is DEFAULT_TARGET")
+    ap.add_argument("--stratify", choices=("none", "act_room", "source"), default="none",
+                    help="resample the training batch each PPO iteration: act_room or source weighted target")
+    ap.add_argument("--target-json", default="",
+                    help="optional weight JSON for --stratify (act-room cells or source names); defaults are built in")
     ap.add_argument("--patience", type=int, default=0,
                     help="stop after this many non-improving val pass4 evals (0 disables)")
     ap.add_argument("--min-delta", type=float, default=0.0,
@@ -286,8 +311,15 @@ def main():
     train_env = CombatEnv(train_rows, n=a.n_envs, threads=16, max_steps=200, record=False,
                           cost_weight=a.cost_weight, potion_weight=a.potion_weight, win_bonus=a.win_bonus,
                           hp_margin=a.hp_margin, hp_penalty=a.hp_penalty)
-    target = load_target(a.target_json) if a.stratify == "act_room" else None
-    sampler = StratifiedSampler(train_rows, target, a.seed) if target is not None else None
+    if a.stratify == "act_room":
+        target = load_target(a.target_json)
+        strat_key = None
+    elif a.stratify == "source":
+        target = load_source_target(a.target_json)
+        strat_key = source_key
+    else:
+        target, strat_key = None, None
+    sampler = StratifiedSampler(train_rows, target, a.seed, strat_key) if target is not None else None
     T, n = a.rollout, a.n_envs
     ro = Rollout(T, n, device)
     opt = torch.optim.Adam(agent.parameters(), lr=a.lr, eps=1e-5)
@@ -296,7 +328,7 @@ def main():
               "cost_weight": a.cost_weight, "win_bonus": a.win_bonus, "potion_weight": a.potion_weight,
               "hp_margin": a.hp_margin, "hp_penalty": a.hp_penalty,
               "seed": a.seed, "stratify": a.stratify,
-              "target": {f"{k[0]},{k[1]}": float(v) for k, v in (target or {}).items()}}
+              "target": {str(k): float(v) for k, v in (target or {}).items()}}
     logf = open(out / "log.jsonl", "a", buffering=1)
     step, it, t_start = 0, 0, time.perf_counter()
     next_eval, next_save = a.eval_every, a.save_every
