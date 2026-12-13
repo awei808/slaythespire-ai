@@ -83,6 +83,8 @@ def main():
         env = native.Env()
         env.start_combat(scenario_of(row))
         steps = 0
+        chosen = []
+        trace = []
         while not env.done and steps < 120:
             _, logits, mask = model_action(agent, env, dev)
             legal = np.flatnonzero(mask).tolist()
@@ -91,15 +93,19 @@ def main():
             if ACT_END_TURN in legal and ACT_END_TURN not in cand:
                 cand.append(ACT_END_TURN)
             best, best_score = cand[0], -1e9
+            cand_scores = []
             for c in cand:
                 e = env.clone()
                 if not e.step(int(c)):
                     continue
                 s = rollout(e, agent, dev, a.turns)
+                cand_scores.append([int(c), float(s)])
                 if s > best_score:
                     best, best_score = int(c), s
+            trace.append(cand_scores)
             if not env.step(best):
                 break
+            chosen.append(int(best))
             steps += 1
         o = np.asarray(env.observe())
         hp_left, mh = float(o[0]), max(float(o[1]), 1.0)
@@ -108,7 +114,8 @@ def main():
         rec = {"run": int(row["run"]), "floor": int(row["floor"]), "act": int(row["act"]), "room": int(row["room"]),
                "encounter": int(row["encounter"]), "human_hp_loss": float(row["human_hp_loss"]),
                "search_hp_loss": hp_loss, "won": bool(env.won), "lost": bool(env.lost),
-               "found_gate": bool(found), "steps": steps}
+               "found_gate": bool(found), "steps": steps,
+               "scenario": scenario_of(row), "actions": chosen, "candidates": trace}
         out.append(rec)
         print(f"{i + 1:3d}/{len(rows)} floor {rec['floor']:2d} human {rec['human_hp_loss']:4.1f} "
               f"search {hp_loss:4.1f} won {rec['won']} gate {rec['found_gate']}", flush=True)
