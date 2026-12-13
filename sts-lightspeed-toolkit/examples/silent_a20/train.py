@@ -190,7 +190,8 @@ def keep_awake():
 
 
 def load_select(path):
-    """Select-screen states + the teacher's first card slot (DISCARD and RETAIN) for the select head / policy BC."""
+    """Select-screen states + the teacher's first card slot (DISCARD, RETAIN and card rewards) for the select head /
+    policy BC."""
     d = Path(path)
     z = np.load(d / "select_states.npz")
     obs, mask = z["obs"], z["mask"]
@@ -198,7 +199,7 @@ def load_select(path):
     for i, line in enumerate(open(d / "labels.jsonl", encoding="utf-8")):
         r = json.loads(line)
         best = r.get("best") or []
-        if r.get("task") in ("discard", "retain") and len(best) == 1:
+        if r.get("task") in ("discard", "retain", "card") and len(best) == 1:
             keep.append(i)
             labels.append(int(best[0]))
     if not keep:
