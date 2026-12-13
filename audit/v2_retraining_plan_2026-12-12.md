@@ -16,11 +16,11 @@
 | 步骤 | 内容 | 状态 |
 |---|---|---|
 | 0 | 完善 CardFacts、增加辅助选择头、v2 配置 | **完成** |
-| 1 | 构造单卡/单遗物特殊对局，训练模型理解单卡/遗物 | **完成 fair 版 2M**；精英版数据保留作进阶 |
-| 2 | 搜索低战损胜局，训练抽牌/能量/格挡/buff/debuff/弃牌/保留 | **pilot 完成，暂缓**（等 combat pass4 ≥42%） |
+| 1 | 构造单卡/单遗物特殊对局，训练模型理解单卡/遗物 | **fair 版完成但旧数据 id 偏移已修正**；修正 1-based id 后重生成 1,152 场（64 seeds 4,608 场），旧 2M 结论作废；精英版数据保留 |
+| 2 | 搜索低战损胜局，训练抽牌/能量/格挡/buff/debuff/弃牌/保留 | **50 场标签完成，gate 11/50，暂缓**（见 8.3） |
 | 3 | 搜索无限局，训练卡牌/遗物联动 | 未开始，排在 2 之后 |
-| 4 | 全局长训，10M/检查点，早停，封顶 100M | **运行中** |
-| 5 | 按第 4 步结果做针对性训练 | 未开始 |
+| 4 | 全局长训，10M/检查点，早停，封顶 100M | **已早停（40.37M）**；B1k/D 15.067/15.523（见 8.2） |
+| 5 | 按第 4 步结果做针对性训练 | **Reward2 Stage2 成为新最佳**；WLP/卡牌教师已收口 |
 
 ## 0. 架构（已完成）
 
@@ -90,6 +90,8 @@ pilot（15M v2 战斗模型）：
 
 ## 4. v2 全局长训（运行中）
 
+> 2026-12-13 状态：已于 40,370,176 步早停；B1k/D 15.067/15.523，未超过旧 51M，原始 checkpoint 不采用。最终口径见 8.2。
+
 - 输出：`runs/silent_a20_v2_100m`
 - 初始化：`runs/v2_fair_mix_15m/weights.pt`（v2 战斗模型，不是旧 46M/51M）
 - 配置：`config_v2.json`；默认训练参数 + `--modifier --bc-prior 0.02 --w-every 4 --compact --no-graphs --micro 1024 --token-budget 196608 --mem-cap 0.9`
@@ -109,6 +111,8 @@ pilot（15M v2 战斗模型）：
 
 ## 4b. AMD 对照：tree-k=1（启动后实例卡死，待重建）
 
+> 2026-12-13 状态：重建后改用 `--out /tmp` + `--milestone-every 10485760`，已跑到 10.09M（A20 8.92），权重/日志已取回；见 8.5。
+
 目的：对照 3080 Ti 的 tree-k=4 全局长训，验证树状分叉数据是否影响涌现；AMD 侧**不使用树状差分数据**（`--tree-k 1`，plain PPO）。
 
 - **状态（2026-12-12）**：启动后训练写入 `episodes.jsonl` 把实例的 `/workspace` 卷拖死；Jupyter API、内核和 `tail` 全部超时，无法继续。训练进程已停止，**当前 AMD 侧没有有效训练**。浏览器标签页已通过桌面控制关闭；实例本身待重建。重建后应改用 `--out /tmp`（或关闭 episode 归档）并 `--milestone-every 10485760`，避免再次拖死。
@@ -124,6 +128,8 @@ pilot（15M v2 战斗模型）：
 - 注意：硬件不同（ROCm vs CUDA），这不是纯 tree-k 因果对照；解释时以同一 init/config/数据/步数为准，硬件差异作为混杂因素记录。
 
 ## 4c. Reward2 对局课程（运行中）
+
+> 2026-12-13 状态：Stage 1（10.09M）与 Stage 2（20.05M）均完成；Stage 2 B1k/D 17.320/17.787，成为新最佳。见 8.2。
 
 针对第一幕行为诊断暴露的 OOC 问题（几乎不 skip、营火只睡觉、拒抓延迟收益牌），在 v2 40M 上继续训练，先改奖励再做“缓和 → 真实”的对局课程。
 
@@ -193,7 +199,7 @@ Stage 1 在 **10,092,544 步**完成：
 
 ### 排队课程
 
-`pack/run_wlp_retain_curriculum.sh`（reward2 Stage 2 结束后已自动接续；672 场景 split 528/64/80，从 v2 40M init，3M 战斗课程运行中）：
+`pack/run_wlp_retain_curriculum.sh`（reward2 Stage 2 结束后已自动接续；672 场景 split 528/64/80，从 v2 40M init，3M 战斗课程已完成但未过 gate）：
 
 1. **战斗课程 3M**：`train_combat.py`，从 v2 40M init，数据 `data/sts_human/wlp_power_scenarios.jsonl`，fair 遭遇；输出 `runs/v2_wlp_combat_3m`。
 2. **全局长训 5M**：`train.py`，从战斗课程 `weights.pt` init，`config_v2_reward2.json`，`--select-data runs/card_select_wlp_discard --select-bc 0.1 --select-every 1`；输出 `runs/v2_wlp_full_5m`；2.5M/5M eval。
@@ -227,20 +233,23 @@ Stage 1 在 **10,092,544 步**完成：
 | `runs/v2_single_card_fair_2m/` | fair 版单卡 2M，best 262k，合成 test pass4 72.7% |
 | `runs/v2_fair_mix_5m/` | fair + 标准 mix train 5M，官方 test pass4 36.4% |
 | `runs/v2_fair_mix_15m/` | 再续 10M，官方 test pass4 37.7%，val 39.2% |
-| `runs/silent_a20_v2_100m/` | 全局长训（运行中，tree-k=4） |
-| `runs/silent_a20_v2_100m_notree_amd/` | AMD tree-k=1 对照（启动后实例卡死，待重建；无有效 checkpoint） |
-| `runs/v2_reward2_mod_10m/` | reward2 课程 Stage 1（10M，modifier，运行中） |
-| `runs/v2_reward2_a20_20m/` | reward2 课程 Stage 2（20M，vanilla A20，待 Stage 1 完成） |
+| `runs/silent_a20_v2_100m/` | 全局长训（已早停 40.37M；B1k/D 15.067/15.523，不采用） |
+| `runs/silent_a20_v2_100m_notree_amd/` | AMD tree-k=1 对照（10.09M，A20 8.92；权重/日志已取回） |
+| `runs/v2_reward2_mod_10m/` | reward2 课程 Stage 1（10.09M，完成） |
+| `runs/v2_reward2_a20_20m/` | reward2 课程 Stage 2（20.05M，完成；B1k/D 17.320/17.787，新最佳） |
+| `runs/v2_archive_10m/`、`runs/v2_archive_10m_strat2m/` | 255,318 场 archive 10M source + 2M act_room（最佳 pass4 41.74/41.58） |
 | `examples/silent_a20/config_v2_reward2.json` | reward2 配置（出牌奖励翻倍/降门槛、取消回血奖励） |
 | `pack/run_reward2_curriculum.sh` | 两阶段课程脚本 |
-| `runs/v2_wlp_combat_3m/` | WLP/能力牌战斗课程（3M，排队等待 Stage 2） |
-| `runs/v2_wlp_full_5m/` | WLP 全局长训（5M，reward2 + RETAIN BC，排队） |
+| `runs/v2_wlp_combat_3m/` | WLP/能力牌战斗课程（3M，完成；val pass4 0.609–0.625，未过 gate） |
+| `runs/v2_wlp_full_5m/` | WLP 全局长训（5M，完成；A20 12.07，RETAIN probe 17/20 仍 slot 0） |
 | `runs/card_select_wlp/` | 353 个脚本 RETAIN 屏 |
 | `runs/card_select_wlp_discard/` | 553 屏合并（200 DISCARD + 353 RETAIN） |
 | `data/sts_human/wlp_power_scenarios.jsonl` | 672 个 WLP/能力牌 fair 场景 |
 | `tools/retain_curriculum.py`、`tools/merge_select.py` | RETAIN 标签生成 / 数据集合并 |
 | `runs/card_select_dataset_51m_200/` | 400 屏选择数据（DISCARD 200 + RETAIN 200） |
 | `runs/lowdamage_pilot_10.jsonl`、`runs/lowdamage_pilot_act12.jsonl` | 搜索 pilot 结果 |
+| `runs/lowdamage_labels_46m_strat_50.jsonl`、`..._act12_50.jsonl` | 旧 46M 分层 50 场搜索标签（gate 11/50、act1/2 6/50） |
+| `runs/v2_cardteacher_distill_2m/`、`runs/card_select_teacher_2k/` | 卡牌奖励教师 2M 蒸馏与 19,999 屏标签（floor 15.00，不采用） |
 | `data/sts_human/synthetic_single_card_relic_fair.jsonl` | fair 单卡/遗物数据 |
 | `data/sts_human/synthetic_single_card_relic.jsonl` | 精英版（进阶阶段保留） |
 
@@ -252,3 +261,63 @@ Stage 1 在 **10,092,544 步**完成：
 - **单卡课程用 fair 普通战**：A20 精英 + 初始牌组不可学；精英版留到模型有更强牌组后再用。
 - **搜索数据等模型足够强**：combat `pass4` ≥42% 才恢复第 2 步；否则搜索标签质量差。
 - **计划妥当的 0% 抓取**：动作空间支持 RETAIN（`RetainCardsAction` + 选择屏 + 确认），但模型从不进入该状态，保留子策略退化（200 屏里 198 次选槽 0）；需要课程/脚本标签，不是 CardFacts 单独能修。
+
+## 8. 2026-12-13 补充：扩展数据、B1k/D 复核与搜索标签
+
+### 8.1 扩展数据与 source/act_room 分层
+
+- v2 100M 对局归档 67,156 局 → 重建 **431,452 场 AI 战斗**（act1 400,432 / act2 30,806 / act3 214）；训练只取 act2/3 全部 31,020 场 + act1 随机 30,000 场 = **61,020 场**，run id 偏移 +50B，只进 train。
+- 修正版单卡/遗物 fair 从 16 seeds 扩到 64 seeds = **4,608 场**；人类 train 战斗复制 1 份（2× = 20,662 场）。
+- 组合 train **127,634 场**（AI 42,304 + ai_v2 61,020 + 人类 20,662 + fair 3,648），val 7,016，test 7,364；标准 combat test 仍用原始 6,852 场。
+- 第一段 10M 用 `--stratify source`（human 0.30 / AI 0.65 / fair 0.05），第二段 2M 用 `--stratify act_room`（act2–4/精英/Boss）。
+- 另建 255,318 场 archive train 的大数据版本（同样 10M source + 2M act_room），作为数据规模上限对照。
+
+结果（标准 test 6,852 场）：
+
+| 阶段 | step | pass4 | win | HP | act1 | act2 | act3 | act4 | ELITE | BOSS |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Stage A best | 8,126,464 | **41.74%** | 78.53% | 17.43 | 46.05 | 27.73 | 38.22 | 17.89 | 19.71 | 11.83 |
+| Stage A final | 10,092,544 | 41.11% | 78.75% | 17.34 | — | — | — | — | — | — |
+| Stage B best | 1,048,576 | **41.58%** | 78.58% | 17.32 | 45.72 | 28.67 | 38.12 | 17.54 | 19.50 | 12.85 |
+| Stage B final | 2,097,152 | 41.23% | 78.88% | 17.38 | — | — | — | — | — | — |
+
+判读：数据规模 + 分层把 v2 标准 pass4 从 **38.50% → 41.74%（+3.24pp）**，距预注册 42% 只差 **0.26pp**（约 6,852 场的噪声量级）；点估计未过 gate，不能宣称过线。Stage B 2M 没有继续提升，10M source 阶段已到当前数据/目标的上限。产物：`runs/v2_archive_10m/`、`runs/v2_archive_10m_strat2m/`。
+
+### 8.2 B1k + D 1,599 整局复评
+
+| 模型 | B1k | D 1,599 | 对 hp10@51M 配对（B1k / D） |
+|---|---|---|---|
+| hp10@51M（旧最佳） | 16.726 | 16.802 | — |
+| v2 40M | **15.067** | **15.523** | **−1.659 [−2.207,−1.108] / −1.279 [−1.694,−0.852]** |
+| Reward2 Stage2 | **17.320** | **17.787** | **+0.594 [+0.028,+1.165] / +0.985 [+0.556,+1.426]** |
+
+- v2 40M 确实低于旧 51M，40M 原始 checkpoint 不采用。
+- **Reward2 Stage2（从 v2 40M 续训 30M，最终 step 20,054,016）超过旧 51M，成为新最佳整局基线。** 此前 13.89 vs 16.726 是 100 局训练内 eval 与 B1k/D raw greedy 的口径差，不是整局真实差距。
+- B1k 是训练 seed，D 1,599 才是 held-out；两者都用 raw greedy、按 seed 配对 bootstrap。
+
+### 8.3 低战损搜索标签（旧 46M 分层基座）
+
+- 基座：旧 46M 分层 `strat2m_cont/best.pt`（标准 test pass4 48.22%）；1-ply top-k=4、rollout 2 turns。
+- 全 act 50 场：gate **11/50（22%）**、mean human HP loss 0.00、mean search HP loss 22.12；act1/2 50 场：gate **6/50（12%）**、mean search HP loss 31.52。
+- 标签含 `scenario` / `actions` / `candidates`，已存 `runs/lowdamage_labels_46m_strat_50.jsonl`、`runs/lowdamage_labels_46m_strat_act12_50.jsonl`。
+- 判读：搜索仍远未达到低战损，标签质量不足，**暂不作为第 2 步示范数据**；先修卡牌/整局估值，而不是继续扩大搜索标签。
+
+### 8.4 卡牌教师与容量结论
+
+- 方案 1（人类卡牌 BC 软先验 β 扫描）**判负**：β=0.1/0.3 下灵动步法、计划妥当、催化剂等仍为 0；β=1.0 已停止。
+- 方案 2（卡牌奖励屏离线蒸馏）2M 把目标牌拉起来（计划妥当 32.3%、催化剂 48.3%、后空翻 72.0%、爆发 40.0%、战术大师 50.7%），但 skip 8.5%→1.3%、升级 0.89→0.43，D 300 seed floor **15.00 vs Stage2 17.44**（−2.44），不采用；后续若继续，应降 `--select-bc` 到 0.02–0.05、改软标签 KL，并纳入 skip/营火行为。
+- 方案 3 仍只登记、不执行；方案 4 暂缓。
+- 容量评审：v2 4.40M 参数不是当前瓶颈；旧 4.34M 在同等容量下 combat 可达 **50.28%**，v2 通过数据/分层已到 41.74%。暂不扩参；若未来扩容，优先 6L d384 ≈12M，8L d512 ≈27M 在 3080 Ti 上不可行。
+
+### 8.5 AMD tree-k=1 对照
+
+- `runs/silent_a20_v2_100m_notree_amd`（Radeon Cloud，ROCm 7.2，48GB）改用 `--out /tmp` + `--milestone-every 10485760` 后跑到 **10.09M**：A20 greedy 5M **8.11** → 10.09M **8.92**；权重与日志已取回，实例可销毁。
+- 与 UCloud tree-k=4 的差异仍是 ROCm/CUDA 硬件混杂，不能单独归因给 tree-k。
+
+### 8.6 当前结论与下一步
+
+1. **整局基线换成 Reward2 Stage2（17.320/17.787）**；后续候选必须用 B1k + D 1,599 复评，超过它才算新最佳。
+2. **战斗线**：v2 标准 pass4 41.74%，差 0.26pp 到 42%；不再在 37.7% 上做短课程，优先 Reward2/旧 46M 基座上的数据与目标，或直接以 Reward2 Stage2 为整局基座。
+3. **卡牌奖励**：方案 2 方向有效但权重过强；若要继续，先做 0.02–0.05 + 软标签 KL 的小成本 A/B，并同时监控 skip/升级。
+4. **搜索线**：标签 gate 11/50，不进入训练；等整局/战斗估值改善后再评估。
+5. **容量**：不扩参。

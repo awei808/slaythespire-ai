@@ -9,8 +9,10 @@
 | [`../PROGRESS.md`](../PROGRESS.md) | 当前基线、训练状态、下一步 | 当前实验状态唯一入口 |
 | [`../PLAN.md`](../PLAN.md) | 2026-12-08 新架构方案的原始设计 | 历史设计记录，不是待执行计划 |
 | [`combat_training_next_steps_2026-12-10.md`](combat_training_next_steps_2026-12-10.md) | 战斗专项方案 | 已收口（2026-12-11），仅作历史方案 |
-| [`v2_retraining_plan_2026-12-12.md`](v2_retraining_plan_2026-12-12.md) | v2 重训六步计划、CardFacts v2/选择头、单卡课程、搜索 pilot、100M 全局长训与 AMD tree-k=1 对照 | 当前执行计划与状态 |
-| [`hp_pricing_and_ooc_2026-12-11.md`](hp_pricing_and_ooc_2026-12-11.md) | HP 定价、战斗专训收口、OOC 诊断与下一步 | 上一基线（hp10@51M）与 OOC 诊断 |
+| [`v2_retraining_plan_2026-12-12.md`](v2_retraining_plan_2026-12-12.md) | v2 重训六步计划、CardFacts v2/选择头、单卡课程、搜索 pilot、Reward2 课程、扩展数据分层、B1k/D 复评与 AMD tree-k=1 对照 | 当前执行计划与状态 |
+| [`card_teacher_2026-12-13.md`](card_teacher_2026-12-13.md) | 卡牌奖励教师方案 1/2/3 设计、β 扫描、离线蒸馏、单卡/搜索课程复核 | 方案 1 判负、方案 2 floor 15.00 不采用；方案 3 只登记 |
+| [`capacity_review_2026-12-13.md`](capacity_review_2026-12-13.md) | 与 Apotheosis/AlphaDefect/SpireNet/Amber Eye 的容量与数据规模对比 | 结论：暂不增容，4.4M 不是当前瓶颈 |
+| [`hp_pricing_and_ooc_2026-12-11.md`](hp_pricing_and_ooc_2026-12-11.md) | HP 定价、战斗专训收口、OOC 诊断与下一步 | 上一基线（现第二，hp10@51M）与 OOC 诊断 |
 | [`SESSION_FINDINGS_2026-12-11.md`](SESSION_FINDINGS_2026-12-11.md) | 五次查证会话的总汇总：设计机制→RL 难点、无限/截断、棱镜碎片、参考项目、效果表、训练量 | 查证结论索引；专题细节见下 |
 | [`references/REFERENCE_PROJECTS_IRONCLAD_2026-12-11.md`](references/REFERENCE_PROJECTS_IRONCLAD_2026-12-11.md) | Apotheosis / Amber Eye 全资料、卡牌效果表编码、训练量 | 外部实现调研入口 |
 | [`silent_card_pick_rates_2026-12-11.md`](silent_card_pick_rates_2026-12-11.md) | 静默 75 张卡牌抓取率：全程口径 + 第一幕 Boss 前公平口径（含逐张对照） | 与 `ooc_diag.json` 口径不同；公平口径见第 5 节 |
@@ -23,8 +25,10 @@
 | 报告 | 主题 | 使用时注意 |
 |---|---|---|
 | [`act1_behavior_2026-12-12.md`](act1_behavior_2026-12-12.md) | 第一幕 Boss 前：各牌抓取率、火堆睡觉/升级、删牌、能力牌、商店购买，v2 40M / 51M vs 人类 | 行为诊断；人类为 A20 心脏胜局，模型为 300 个 held-out D 种子；人类无逐次出牌数据 |
-| [`v2_retraining_plan_2026-12-12.md`](v2_retraining_plan_2026-12-12.md) | v2 架构、单卡/遗物课程、搜索 pilot、100M 全局长训、AMD tree-k=1 对照（受阻待重建） | **当前执行计划**；旧 46M/51M 只作基线；第 2 步暂缓到 combat pass4 ≥42% |
-| [`hp_pricing_and_ooc_2026-12-11.md`](hp_pricing_and_ooc_2026-12-11.md) | HP 定价 A/B、混合路由、OOC 规则与诊断 | **上一基线 hp10@51M**；战斗专训与硬 OOC 规则已否证；OOC/CardFacts 缺口 |
+| [`v2_retraining_plan_2026-12-12.md`](v2_retraining_plan_2026-12-12.md) | v2 架构、单卡/遗物课程、搜索 pilot、100M 全局长训、Reward2 课程、扩展数据分层、B1k/D 复评、AMD tree-k=1 对照 | **当前执行计划**；Reward2 Stage2 B1k/D 17.320/17.787 为新最佳；第 2 步搜索标签 11/50，暂缓 |
+| [`card_teacher_2026-12-13.md`](card_teacher_2026-12-13.md) | 卡牌奖励教师三方案与执行：β 扫描、19,999 屏离线蒸馏、单卡 id bug 复核、搜索标签 | 方案 1 判负；方案 2 目标牌起来但 floor 15.00 低于 Stage2 17.44，不采用；方案 3 暂不执行 |
+| [`capacity_review_2026-12-13.md`](capacity_review_2026-12-13.md) | 同类项目容量/数据规模对比与扩容门槛 | 4.4M 不是瓶颈；旧 4.34M 战斗 50.28%；暂不增容 |
+| [`hp_pricing_and_ooc_2026-12-11.md`](hp_pricing_and_ooc_2026-12-11.md) | HP 定价 A/B、混合路由、OOC 规则与诊断 | **上一基线（现第二）hp10@51M**；战斗专训与硬 OOC 规则已否证；OOC/CardFacts 缺口 |
 | [`sim_audit_2026-12-05.md`](sim_audit_2026-12-05.md) | 模拟器机制、遗物、事件和能力对拍 | 模拟器正确性参考 |
 | [`ucloud_4090_benchmark_2026-12-09.md`](ucloud_4090_benchmark_2026-12-09.md) | Linux/4090 训练吞吐与环境 | 性能参考，不代表当前 run 状态 |
 | [`3080ti_100m_training_2026-12-10.md`](3080ti_100m_training_2026-12-10.md) | 旧默认奖励下的 100M 训练结果 | **该 run 已作废**，仅保留历史事实；不能作为新配置基线或热启动来源 |
