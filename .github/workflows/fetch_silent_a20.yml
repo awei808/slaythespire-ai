@@ -1,0 +1,120 @@
+name: Fetch - Silent A20 all runs
+
+on:
+  workflow_dispatch:
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Cache tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq p7zip-full >/dev/null
+
+      - name: Download + extract + filter
+        shell: bash
+        run: |
+          set -euo pipefail
+          URL="https://archive.org/download/slay-the-data.-7z/SlayTheData.7z"
+          WORK=/tmp/sts
+          mkdir -p "$WORK"
+          echo "=== download 7z ==="
+          curl -sSL --retry 3 --retry-delay 5 -C - \
+            "$URL" -o "$WORK/SlayTheData.7z" \
+            -w 'http=%{http_code} bytes=%{size_download} speed=%{speed_download}B/s\n'
+          ls -lh "$WORK/SlayTheData.7z"
+
+          echo "=== list archive ==="
+          7z l "$WORK/SlayTheData.7z" | head -40
+
+          echo "=== extract + stream filter ==="
+          cat > "$WORK/filter.py" <<'PY'
+          import json, sys
+          WANT = "THE_SILENT"
+          KEYS = ("floor_reached","ascension_level","character_chosen","victory","seed_played",
+                  "build_version","master_deck","relics","card_choices","path_taken","path_per_floor",
+                  "campfire_choices","event_choices","items_purchased","items_purged","purchased_purges",
+                  "relics_obtained","boss_relics","potions_obtained","potions_floor_usage",
+                  "damage_taken","gold_per_floor","current_hp_per_floor","max_hp_per_floor",
+                  "neow_bonus","neow_cost","killed_by","score","playtime","local_time","play_id")
+          dec = json.JSONDecoder()
+          buf = ""; started = False; eof = False
+          kept = 0; seen = 0
+          f = sys.stdin
+          while True:
+              if not eof:
+                  c = f.read(1 << 20)
+                  if not c: eof = True
+                  else: buf += c
+              buf = buf.lstrip()
+              if not started:
+                  if not buf.startswith("["):
+                      raise ValueError("expected JSON array")
+                  buf = buf[1:]; started = True; continue
+              if not buf:
+                  if eof: break
+                  continue
+              if buf[0] == "]": break
+              if buf[0] == ",": buf = buf[1:]; continue
+              try: obj, end = dec.raw_decode(buf)
+              except ValueError:
+                  if eof: raise
+                  continue
+              buf = buf[end:]
+              seen += 1
+              run = obj.get("event", obj) if isinstance(obj, dict) else obj
+              if not isinstance(run, dict): continue
+              if run.get("character_chosen") != WANT: continue
+              if run.get("ascension_level") != 20: continue
+              if run.get("is_daily") or run.get("is_endless") or run.get("chose_seed"): continue
+              slim = {k: run[k] for k in KEYS if k in run}
+              sys.stdout.write(json.dumps(slim, ensure_ascii=False, separators=(",",":")) + "\n")
+              kept += 1
+          print(f"# seen={seen} kept={kept}", file=sys.stderr)
+          PY
+          : > "$WORK/silent_a20.jsonl"
+          # 归档内是一批 JSON 文件；逐个解压到 stdout 再过滤，避免二次落盘
+          for name in $(7z l -slt "$WORK/SlayTheData.7z" | grep '^Path = ' | sed 's/^Path = //' | grep -v '/$'); do
+            echo "processing: $name"
+            7z x -so "$WORK/SlayTheData.7z" "$name" 2>/dev/null \
+              | python3 "$WORK/filter.py" >> "$WORK/silent_a20.jsonl"
+          done
+          wc -l "$WORK/silent_a20.jsonl"
+          ls -lh "$WORK/silent_a20.jsonl"
+          gzip -1 -c "$WORK/silent_a20.jsonl" > "$WORK/silent_a20.jsonl.gz"
+          ls -lh "$WORK/silent_a20.jsonl.gz"
+          echo "=== sample ==="
+          head -1 "$WORK/silent_a20.jsonl" | head -c 500
+
+      - name: Verify before upload
+        shell: bash
+        run: |
+          set -euo pipefail
+          W=/tmp/sts
+          python3 - <<'PY'
+          import json, collections
+          p='/tmp/sts/silent_a20.jsonl'
+          n=0; wins=0; chars=collections.Counter(); asc=collections.Counter()
+          floors=[]
+          for line in open(p, encoding='utf-8'):
+              d=json.loads(line); n+=1
+              wins += 1 if d.get('victory') is True else 0
+              chars[d.get('character_chosen')]+=1
+              asc[d.get('ascension_level')]+=1
+              floors.append(d.get('floor_reached',0))
+          print('runs:',n,'wins:',wins)
+          print('characters:',dict(chars))
+          print('ascensions:',dict(asc))
+          print('floor min/med/max:',min(floors), sorted(floors)[len(floors)//2] if floors else 0, max(floors))
+          assert n > 0, 'no runs extracted'
+          assert set(chars)=={'THE_SILENT'}, 'character filter failed'
+          assert set(asc)=={20}, 'ascension filter failed'
+          PY
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: silent-a20-all
+          path: /tmp/sts/silent_a20.jsonl.gz
+          retention-days: 90
+          compression-level: 0
