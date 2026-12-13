@@ -1,0 +1,36 @@
+name: Probe - localhost.run tunnel
+
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Start HTTP server + tunnel, fetch back
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "=== check ssh ==="
+          which ssh || echo "NO SSH"
+          mkdir -p /tmp/www && echo "TUNNEL-TEST-OK" > /tmp/www/probe.txt
+          cd /tmp/www
+          python3 -m http.server 8899 >/tmp/http.log 2>&1 &
+          echo $! > /tmp/http.pid
+          sleep 2
+          echo "=== open tunnel ==="
+          ( ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -R 80:localhost:8899 localhost.run@ssh.localhost.run 2>&1 | tee /tmp/tunnel.log ) &
+          echo $! > /tmp/ssh.pid
+          sleep 15
+          echo "=== tunnel log ==="
+          cat /tmp/tunnel.log
+          URL=$(grep -oE 'https://[a-zA-Z0-9.-]+\.localhost\.run' /tmp/tunnel.log | head -1)
+          echo "URL=$URL"
+          if [ -n "$URL" ]; then
+            echo "=== fetch back through tunnel ==="
+            curl -sSL --max-time 30 "$URL/probe.txt" | head -3
+          else
+            echo "NO URL obtained"
+          fi
+          kill $(cat /tmp/ssh.pid) $(cat /tmp/http.pid) 2>/dev/null || true
