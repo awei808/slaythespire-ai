@@ -1,0 +1,35 @@
+name: Smoke - archive.org fetch
+
+on:
+  workflow_dispatch:
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Probe metadata, then range-download first 10MB
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "=== metadata ==="
+          curl -sSL --retry 2 --max-time 60 \
+            "https://archive.org/metadata/slay-the-data.-7z" -o /tmp/meta.json
+          python3 - <<'PY'
+          import json
+          d = json.load(open('/tmp/meta.json'))
+          fs = [f['name'] for f in d.get('files', []) if f['name'].lower().endswith('.7z')]
+          print('7z files:', fs)
+          assert fs, 'no 7z file found in metadata'
+          open('/tmp/fname', 'w').write(fs[0])
+          print('item metadata size:', d.get('metadata', {}).get('size'))
+          PY
+          F=$(cat /tmp/fname)
+          ENC=$(python3 -c "import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1]))" "$F")
+          echo "=== range download: $F ==="
+          curl -sSL --retry 2 --max-time 240 -r 0-10485759 \
+            "https://archive.org/download/slay-the-data.-7z/$ENC" -o /tmp/chunk.bin \
+            -w 'http=%{http_code} bytes=%{size_download} speed=%{speed_download}B/s\n'
+          ls -l /tmp/chunk.bin
+          file /tmp/chunk.bin
+          echo "=== done ==="
