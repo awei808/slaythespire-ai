@@ -1,0 +1,38 @@
+name: Probe - dump layout & streaming
+
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Disk + 7z streaming + metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "=== disk ==="
+          df -h / /mnt 2>/dev/null || df -h /
+          echo "=== 7z version ==="
+          7z 2>&1 | head -3
+          echo "=== 7z stdin->stdout test ==="
+          printf 'hello stream 123\n' > /tmp/a.txt
+          7z a -bso0 /tmp/t.7z /tmp/a.txt >/dev/null 2>&1
+          if cat /tmp/t.7z | 7z x -si -so 2>/tmp/err | grep -q 'hello stream'; then
+            echo "STDIN_STREAM=YES"
+          else
+            echo "STDIN_STREAM=NO"
+            cat /tmp/err | head -5
+          fi
+          echo "=== archive.org metadata files ==="
+          curl -sSL --max-time 60 "https://archive.org/metadata/slay-the-data.-7z" -o /tmp/meta.json
+          python3 - <<'PY'
+          import json
+          d = json.load(open('/tmp/meta.json'))
+          fs = d.get('files', [])
+          print('num_files:', len(fs))
+          for f in fs[:40]:
+              print(f.get('name'), f.get('size'))
+          print('metadata keys:', sorted(d.get('metadata', {}).keys()))
+          PY
