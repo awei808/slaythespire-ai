@@ -31,6 +31,7 @@ __pycache__/
 /pack/sync/
 /pack/3080ti_src.tar.gz
 /pack/*.jsonl
+/pack/v2_evals/
 /pack/*_summary.json
 /pack/act1_behavior.json
 /pack/ooc_diag.json
