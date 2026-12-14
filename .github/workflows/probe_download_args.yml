@@ -1,8 +1,9 @@
 name: Probe - download args for archive.org 7z
 
-# 一次性诊断：2026-12-14 run 49221996455 下载 5h20m 只拿到 0 字节，
-# 而同仓库 12-13 的 smoke 测试用 -r 拿到 206 / 5.4 MB/s。
-# 这里逐项对比 curl 参数，定位是哪个选项导致 0 字节。
+# 一次性诊断：run 49221996455 下载 5h20m 只拿到 0 字节，
+# 而 12-13 的 smoke 测试用同样的 URL + -r 拿到 http=206 / 5.4 MB/s。
+# job 日志在本机取不到（api.github.com TLS 不稳），故结果写进 probe_result.txt
+# 并推到分支 probe-results，用 raw.githubusercontent.com 取回。
 
 on:
   workflow_dispatch:
@@ -10,50 +11,83 @@ on:
 jobs:
   probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
+    permissions:
+      contents: write
     steps:
-      - name: Compare curl variants
+      - uses: actions/checkout@v4
+
+      - name: Compare curl variants and publish result
         shell: bash
         run: |
-          set -u
+          set +e
           URL="https://archive.org/download/slay-the-data.-7z/SlayTheData.7z"
-          curl --version | head -1
+          OUT=probe_result.txt
+          : > "$OUT"
+
+          {
+            echo "date: $(date -u +%FT%TZ)"
+            echo "curl: $(curl --version | head -1)"
+            echo ""
+          } >> "$OUT"
 
           try() {
             local name="$1"; shift
-            local f="/tmp/probe_$(echo "$name" | tr -c 'a-zA-Z0-9' '_').bin"
+            local f="/tmp/probe_$name.bin"
             rm -f "$f"
-            echo ""
-            echo "===== [$name] curl $* ====="
+            echo "===== [$name] curl $* =====" >> "$OUT"
             timeout 90 curl "$@" "$URL" -o "$f" \
-              -w 'curl_writeout: http=%{http_code} bytes=%{size_download} speed=%{speed_download}B/s\n' \
-              2>&1 | sed 's/^/  /'
-            local rc=${PIPESTATUS[0]}
-            echo "  rc=$rc file=$(stat -c %s "$f" 2>/dev/null || echo MISSING)"
+              -w 'writeout: http=%{http_code} bytes=%{size_download} speed=%{speed_download}B/s\n' \
+              >> "$OUT" 2>&1
+            local rc=$?
+            echo "rc=$rc file_size=$(stat -c %s "$f" 2>/dev/null || echo MISSING)" >> "$OUT"
+            head -c 16 "$f" 2>/dev/null | od -An -tx1 >> "$OUT"
+            echo "" >> "$OUT"
             rm -f "$f"
           }
 
-          # A 对照组：与 12-13 成功的 smoke 一致（Range 1MB）
-          try A_control_range -sSL -r 0-1048575
-
-          # B 加 -f
-          try B_with_f -sSLf -r 0-1048575
-
-          # C 只加 -C -（用 --max-time 截断，避免拉整个文件）
+          # A 对照：完全复制 12-13 成功的 smoke
+          try A_control -sSL -r 0-1048575
+          # B 对照 + -f
+          try B_f -sSLf -r 0-1048575
+          # C 只加 -C -（--max-time 15 截断）
           try C_continue -sSLf -C - --max-time 15
-
           # D 只加速度阈值
-          try D_speedflags -sSLf --speed-limit 200k --speed-time 120 -r 0-1048575
+          try D_speed -sSLf --speed-limit 200k --speed-time 120 -r 0-1048575
+          # E 与失败 run 一致的组合
+          try E_exact -sSLf -C - --speed-limit 200k --speed-time 120 --retry 3 --retry-delay 5 --max-time 20
+          # F -C - 但输出文件事先存在且为空
+          : > /tmp/pre_empty.bin
+          echo "===== [F_continue_preexisting] -C - with pre-created empty file =====" >> "$OUT"
+          timeout 60 curl -sSLf -C - --max-time 15 "$URL" -o /tmp/pre_empty.bin \
+            -w 'writeout: http=%{http_code} bytes=%{size_download} speed=%{speed_download}B/s\n' >> "$OUT" 2>&1
+          echo "rc=$? file_size=$(stat -c %s /tmp/pre_empty.bin)" >> "$OUT"
+          echo "" >> "$OUT"
 
-          # E 与失败 run 完全一致的参数组合
-          try E_exact_combo -sSLf -C - --speed-limit 200k --speed-time 120 --retry 3 --retry-delay 5 --max-time 20
+          # G HEAD 探测（原 workflow 取 Content-Length 的方式）
+          echo "===== [G_head] curl -sSLI -m 60 =====" >> "$OUT"
+          timeout 90 curl -sSLI -m 60 "$URL" 2>&1 | tr -d '\r' \
+            | grep -iE "^HTTP/|^content-length:|^content-range:|^location:" >> "$OUT"
+          echo "rc=$?" >> "$OUT"
+          echo "" >> "$OUT"
 
-          # F HEAD 探测（原 workflow 用来取 Content-Length 的方式）
-          echo ""
-          echo "===== [F_head_probe] curl -sSLI -m 60 ====="
-          timeout 90 curl -sSLI -m 60 "$URL" 2>&1 | tr -d '\r' | grep -iE "^HTTP/|^content-length:|^content-range:|^location:" | sed 's/^/  /'
-          echo "  rc=$?"
+          # H 解析到的下载主机（判断重定向目标）
+          echo "===== [H_dns] =====" >> "$OUT"
+          getent hosts archive.org >> "$OUT" 2>&1
+          echo "" >> "$OUT"
 
-          echo ""
-          echo "===== 结论提示 ====="
-          echo "若 A 有字节而 E 为 0，则 E 中某个选项是元凶；逐项看 B/C/D 谁的 bytes=0。"
+          echo "===== [I_plain_noflags] curl -sSL -o (no extra flags, 15s cap) =====" >> "$OUT"
+          timeout 60 curl -sSL --max-time 15 "$URL" -o /tmp/plain.bin \
+            -w 'writeout: http=%{http_code} bytes=%{size_download} speed=%{speed_download}B/s\n' >> "$OUT" 2>&1
+          echo "rc=$? file_size=$(stat -c %s /tmp/plain.bin 2>/dev/null || echo MISSING)" >> "$OUT"
+
+          echo "=== captured ==="
+          cat "$OUT"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B probe-results
+          git add "$OUT"
+          git commit -m "probe: archive.org curl variant results" || echo "nothing to commit"
+          git push -f origin probe-results
+          echo "PUSHED probe-results"
