@@ -17,10 +17,12 @@ ROOT = HERE.parents[1]
 sys.path.insert(0, str(ROOT / "bindings"))
 from sts_rl import native  # noqa: E402
 
-# Native card/relic ids are 1-based (index 0 = INVALID/pad); using the 0-based list index put every generated card
-# one id too low (e.g. focus=Footwork produced Follow-Up).  Keep these maps 1-based.
-CARD = {n: i + 1 for i, n in enumerate(native.CARD_NAMES)}
-RELIC = {n: i + 1 for i, n in enumerate(native.RELIC_NAMES)}
+# start_combat serializes the raw simulator id: CARD_NAMES/RELIC_NAMES are indexed by that raw id
+# (CARD_NAMES[0] is INVALID, RELIC_NAMES[0] is Akabeko).  Observations add 1 to the raw id, so decoding a raw
+# Footwork (162) naively as CARD_NAMES[162 - 1] shows Follow-Up.  Keep these maps raw; use the observation id only
+# when reading obs/hand.
+CARD = {n: i for i, n in enumerate(native.CARD_NAMES)}
+RELIC = {n: i for i, n in enumerate(native.RELIC_NAMES)}
 ENC = {n: i for i, n in enumerate(native.ENCOUNTER_NAMES)}
 ROOM = {"MONSTER": 4, "ELITE": 3, "BOSS": 6}
 
