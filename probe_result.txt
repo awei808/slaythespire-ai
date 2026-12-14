@@ -1,0 +1,48 @@
+date: 2026-12-14T11:36:21Z
+curl: curl 8.18.0 (x86_64-pc-linux-gnu) libcurl/8.18.0 OpenSSL/3.5.5 zlib/1.3.1 brotli/1.2.0 zstd/1.5.7 libidn2/2.3.8 libpsl/0.21.2 libssh2/1.11.1 nghttp2/1.68.0 librtmp/2.3 mit-krb5/1.22.1 OpenLDAP/2.6.10
+
+===== [A_control] curl -sSL -r 0-1048575 =====
+writeout: http=206 bytes=1048576 speed=2492271B/s
+rc=0 file_size=1048576
+ 37 7a bc af 27 1c 00 04 40 be 4d bd 96 03 f4 c4
+
+===== [B_f] curl -sSLf -r 0-1048575 =====
+writeout: http=206 bytes=1048576 speed=2830179B/s
+rc=0 file_size=1048576
+ 37 7a bc af 27 1c 00 04 40 be 4d bd 96 03 f4 c4
+
+===== [C_continue] curl -sSLf -C - --max-time 15 =====
+curl: (28) Operation timed out after 15000 milliseconds with 862107669 out of 29074129887 bytes received
+writeout: http=200 bytes=862107669 speed=57472848B/s
+rc=28 file_size=862107669
+ 37 7a bc af 27 1c 00 04 40 be 4d bd 96 03 f4 c4
+
+===== [D_speed] curl -sSLf --speed-limit 200k --speed-time 120 -r 0-1048575 =====
+curl: option --speed-limit: expected a proper numerical parameter
+curl: try 'curl --help' or 'curl --manual' for more information
+rc=2 file_size=MISSING
+
+===== [E_exact] curl -sSLf -C - --speed-limit 200k --speed-time 120 --retry 3 --retry-delay 5 --max-time 20 =====
+curl: option --speed-limit: expected a proper numerical parameter
+curl: try 'curl --help' or 'curl --manual' for more information
+rc=2 file_size=MISSING
+
+===== [F_continue_preexisting] -C - with pre-created empty file =====
+curl: (28) Operation timed out after 15000 milliseconds with 802437141 out of 29074129887 bytes received
+writeout: http=200 bytes=802437141 speed=53497956B/s
+rc=28 file_size=802437141
+
+===== [G_head] curl -sSLI -m 60 =====
+HTTP/1.1 302 Found
+Location: https://ia601804.us.archive.org/34/items/slay-the-data.-7z/SlayTheData.7z
+HTTP/1.1 200 OK
+Content-Length: 29074129887
+rc=0
+
+===== [H_dns] =====
+207.241.224.2   archive.org
+
+===== [I_plain_noflags] curl -sSL -o (no extra flags, 15s cap) =====
+curl: (28) Operation timed out after 15000 milliseconds with 693221397 out of 29074129887 bytes received
+writeout: http=200 bytes=693221397 speed=46212951B/s
+rc=28 file_size=693221397
