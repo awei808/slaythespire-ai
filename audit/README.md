@@ -30,6 +30,8 @@
 | [`curriculum_v3_2026-12-14.md`](curriculum_v3_2026-12-14.md) | v3 手工单卡/遗物/弃牌/小刀/毒课程：牌组设计、raw ID 契约、CPU 脚本验证 | 128/128 胜、109 零战损、全部 ≤3、128/128 焦点通过；已用于 1.5M 小成本训练 |
 | [`v3_curriculum_training_2026-12-14.md`](v3_curriculum_training_2026-12-14.md) | v3 课程小成本训练：3.7% v3 1.5M 两个 seed vs 13.5% 2M 负对照；标准 combat test | seed1 **42.27%**、seed2 **41.40%**，均值 41.84%（基座 41.74）；未稳定 ≥42 |
 | [`curriculum_v3_sensitivity_2026-12-14.md`](curriculum_v3_sensitivity_2026-12-14.md) | v3 课程“走错一步”敏感性：随机/去焦点策略 vs 脚本线 | 53/128 偏松（单卡 31%、遗物 59%、联动 46%）；需 v3.1 收紧 |
+| [`curriculum_v31_2026-12-14.md`](curriculum_v31_2026-12-14.md) | v3.1 精瘦牌组收紧：105 场；正确线/随机/去 focus 对照 | 105/105 正确线、88 零战损、全部 ≤3；tight 105/105；严格 67/105；遗物 7/17 |
+| [`v31_reward_ab_2026-12-14.md`](v31_reward_ab_2026-12-14.md) | v3.1 奖励 A/B：当前奖励 vs 逼最小战损（cost3/margin0/hp_penalty5），2 seeds | 控制 41.45% → min-loss 42.69%（margin4，+1.24pp）；平均 HP 仅 −0.17 |
 | [`capacity_review_2026-12-13.md`](capacity_review_2026-12-13.md) | 同类项目容量/数据规模对比与扩容门槛 | 4.4M 不是瓶颈；旧 4.34M 战斗 50.28%；暂不增容 |
 | [`hp_pricing_and_ooc_2026-12-11.md`](hp_pricing_and_ooc_2026-12-11.md) | HP 定价 A/B、混合路由、OOC 规则与诊断 | **上一基线（现第二）hp10@51M**；战斗专训与硬 OOC 规则已否证；OOC/CardFacts 缺口 |
 | [`sim_audit_2026-12-05.md`](sim_audit_2026-12-05.md) | 模拟器机制、遗物、事件和能力对拍 | 模拟器正确性参考 |
