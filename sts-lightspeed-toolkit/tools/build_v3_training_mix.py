@@ -17,6 +17,7 @@ def main():
     ap.add_argument("--mix", required=True)
     ap.add_argument("--split", required=True)
     ap.add_argument("--v3-dir", required=True)
+    ap.add_argument("--v3-suffix", default="v3", help="v3 or v31: curriculum file suffix")
     ap.add_argument("--out-data", required=True)
     ap.add_argument("--out-split", required=True)
     ap.add_argument("--copies", type=int, default=64)
@@ -26,8 +27,9 @@ def main():
     split = json.loads(Path(a.split).read_text(encoding="utf-8"))
     sp = split.get("splits", split)
     sets = {k: {int(x) for x in sp[k]["runs"]} for k in ("train", "val", "test")}
-    v3_files = ["synthetic_single_card_relic_v3.jsonl", "synthetic_synergy_discard_v3.jsonl",
-                "synthetic_synergy_shiv_v3.jsonl", "synthetic_synergy_poison_v3.jsonl"]
+    s = a.v3_suffix
+    v3_files = [f"synthetic_single_card_relic_{s}.jsonl", f"synthetic_synergy_discard_{s}.jsonl",
+                f"synthetic_synergy_shiv_{s}.jsonl", f"synthetic_synergy_poison_{s}.jsonl"]
     v3 = []
     for name in v3_files:
         v3.extend(load_jsonl(Path(a.v3_dir) / name))
