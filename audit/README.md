@@ -27,6 +27,9 @@
 | [`act1_behavior_2026-12-12.md`](act1_behavior_2026-12-12.md) | 第一幕 Boss 前：各牌抓取率、火堆睡觉/升级、删牌、能力牌、商店购买，v2 40M / 51M vs 人类 | 行为诊断；人类为 A20 心脏胜局，模型为 300 个 held-out D 种子；人类无逐次出牌数据 |
 | [`v2_retraining_plan_2026-12-12.md`](v2_retraining_plan_2026-12-12.md) | v2 架构、单卡/遗物课程、搜索 pilot、100M 全局长训、Reward2 课程、扩展数据分层、B1k/D 复评、AMD tree-k=1 对照 | **当前执行计划**；Reward2 Stage2 B1k/D 17.320/17.787 为新最佳；第 2 步搜索标签 11/50，暂缓 |
 | [`card_teacher_2026-12-13.md`](card_teacher_2026-12-13.md) | 卡牌奖励教师三方案与执行：β 扫描、19,999 屏离线蒸馏、单卡 id bug 复核、搜索标签 | 方案 1 判负；方案 2 目标牌起来但 floor 15.00 低于 Stage2 17.44，不采用；方案 3 暂不执行 |
+| [`curriculum_v3_2026-12-14.md`](curriculum_v3_2026-12-14.md) | v3 手工单卡/遗物/弃牌/小刀/毒课程：牌组设计、raw ID 契约、CPU 脚本验证 | 128/128 胜、109 零战损、全部 ≤3、128/128 焦点通过；已用于 1.5M 小成本训练 |
+| [`v3_curriculum_training_2026-12-14.md`](v3_curriculum_training_2026-12-14.md) | v3 课程小成本训练：3.7% v3 1.5M 两个 seed vs 13.5% 2M 负对照；标准 combat test | seed1 **42.27%**、seed2 **41.40%**，均值 41.84%（基座 41.74）；未稳定 ≥42 |
+| [`curriculum_v3_sensitivity_2026-12-14.md`](curriculum_v3_sensitivity_2026-12-14.md) | v3 课程“走错一步”敏感性：随机/去焦点策略 vs 脚本线 | 53/128 偏松（单卡 31%、遗物 59%、联动 46%）；需 v3.1 收紧 |
 | [`capacity_review_2026-12-13.md`](capacity_review_2026-12-13.md) | 同类项目容量/数据规模对比与扩容门槛 | 4.4M 不是瓶颈；旧 4.34M 战斗 50.28%；暂不增容 |
 | [`hp_pricing_and_ooc_2026-12-11.md`](hp_pricing_and_ooc_2026-12-11.md) | HP 定价 A/B、混合路由、OOC 规则与诊断 | **上一基线（现第二）hp10@51M**；战斗专训与硬 OOC 规则已否证；OOC/CardFacts 缺口 |
 | [`sim_audit_2026-12-05.md`](sim_audit_2026-12-05.md) | 模拟器机制、遗物、事件和能力对拍 | 模拟器正确性参考 |

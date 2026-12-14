@@ -93,15 +93,15 @@
 
 ## 6. 单卡/搜索课程复核（2026-12-13，用户提出）
 
-### 6.1 单卡 fair 数据有 id 偏移 bug
+### 6.1 raw id 与 observation id 的错位（原判断已更正）
 
-`examples/silent_a20/single_card_scenarios.py` 把 `native.CARD_NAMES`/`RELIC_NAMES` 的 **0-based 索引**直接当卡牌 id 用，而原生 id 是 **1-based**（index 0 = INVALID）。结果每个生成的卡都低一位：
+`start_combat` 的 `deck`/`relics` 使用 **raw 枚举**：`CARD_NAMES[raw]`、`RELIC_NAMES[raw]`（`CARD_NAMES[0]='INVALID'`，`RELIC_NAMES[0]='Akabeko'`）。observation 的 id 是 **raw+1**，`obs.decode` 用 `id-1` 查名称。
 
-- `focus=Footwork` 的场景，实际牌组里是 `[162] Follow-Up`（应是 `[163] Footwork`）；
-- 起始牌组同样低一位（`Strike` 321 vs 322、`Defend` 104 vs 105）；
-- 现有 `synthetic_single_card_relic_fair.jsonl` 的目标牌因此大量是 Follow-Up、Sunder、Necronomicurse 等错误/异角色卡。
-
-已修复为 `CARD/RELIC = index + 1`，重新生成 1,152 场检查数据（`runs/single_card_check.jsonl`）：`focus=Footwork` 的牌组为 3×322 Strike、5×105 Defend、326 Survivor、230 Neutralize、2×163 Footwork，正确。
+- 旧 `single_card_scenarios.py` 用 `CARD = {n: i}` 写 raw，序列化其实正确；但从 observation 回读时，raw 162（`Footwork`）会显示为 `CARD_NAMES[161]='Follow-Up'`，原报告把这误判成“生成的卡低一位”。
+- 后来按 observation 改成 `CARD/RELIC = i+1`，`Footwork` 被写成 raw 163（`Force Field`）；observation 回读又显示 `Footwork`，形成“看起来对、实际效果错”的假象。现已回退为 raw 映射。
+- `retain_curriculum.py` 的 `CARD = {n: i}` 也是正确 raw；它的 `hand_rows` 用 `cid-1` 读 observation，同样正确。
+- `card_effect_probe.py` 把 raw 当 observation（`cid-1`、`index+1`）混用，旧反事实探针结果不可靠。
+- `_v2_64` 数据是在 `i+1` 期间生成，不能直接用于训练；更早的 fair test 仍以遗物场景为主。
 
 ### 6.2 旧 72.7% 不是卡牌理解测试
 
@@ -115,7 +115,7 @@
 - 多数牌为中性/负：Accuracy −0.56、Exhume −0.56、Go for the Eyes −0.50、Recycle −0.50、Burning Pact −0.44、Sword Boomerang −0.44；
 - 少数为正：Bite +0.38、Evaluate +0.38、Bludgeon +0.31、Adrenaline +0.25、Burst +0.19。
 
-注意：探针用的是**旧数据的错位牌**，所以它证明的是“模型没有学会这些实际出现的错误牌”，不能直接推断它学不会正确的静默猎手牌；但它与 6.1/6.2 一起支持“旧单卡课程没有教会目标卡”的判断。
+注意：探针工具存在 raw/observation 混用，且用的是旧数据，**结果不可靠**；不能据此判断模型学不会正确的静默猎手牌，也不能作为 per-card gate。旧 fair test 以遗物为主（6.2），单卡理解需要 v3 课程重新验证。
 
 ### 6.4 搜索低战损数据没有进入训练
 
@@ -123,8 +123,8 @@
 
 ### 6.5 结论与建议
 
-- 旧 v2 单卡 2M 与混合 15M 的“单卡暴露”建立在这份错位数据上；单卡/遗物专项训练需要**重新生成正确数据 + 按卡牌留出（不是按 run）的测试**，并用 6.3 的反事实 per-card gate 验收。
-- 方案 2 不受影响：它从真实环境的卡牌奖励屏采集，使用原生 1-based id；当前 20k 屏和教师标签已核对。
+- 旧 v2 单卡 2M 与混合 15M 的“单卡暴露”不能证明卡牌理解：旧 fair test 以遗物为主，`_v2_64` 又有 raw/obs 错位；单卡/遗物专项训练需要 v3 这样的按 focus 设计牌组 + 实际效果验证。
+- 方案 2 不受影响：它从真实环境的卡牌奖励屏采集，使用 observation 的选择 id；当前 20k 屏和教师标签已核对。
 - 建议顺序：先看方案 2 的 2M 蒸馏结果；若目标牌抓取率起来，再做“修正版单卡课程”（CPU 数据已生成，GPU 训练排在方案 2 之后），不要用旧单卡数据继续加训。
 
 判读顺序：先看方案 2 的 2M 蒸馏能否把目标牌抓取率抬到 >10% 且 floor 守住 13.5；同时把修正版单卡数据作为后续 combat 课程，而不是继续用旧数据。方案 3 仍只登记，不执行。
