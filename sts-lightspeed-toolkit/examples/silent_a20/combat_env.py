@@ -135,6 +135,7 @@ class CombatEnv:
                "human_cost": float(a[:, 3].mean()), "player_cost": float(a[:, 4].mean()),
                "better": float((a[:, 4] < a[:, 3]).mean()),
                "hp_loss_abs": float(b[:, 0].mean()), "human_hp_loss_abs": float(b[:, 1].mean()),
+               "zero_loss": float((b[:, 0] == 0).mean()), "hp_le3": float((b[:, 0] <= 3).mean()),
                "pass4": float(b[:, 2].mean())}
         for key, names in (("act", None), ("room", native.ROOM_NAMES), ("encounter", native.ENCOUNTER_NAMES)):
             groups = self.summary_by(key)
@@ -155,6 +156,7 @@ class CombatEnv:
             a = np.asarray([m[1:6] for m in ms], np.float64)
             b = np.asarray([m[6:9] for m in ms], np.float64)
             out[k] = {"fights": len(ms), "win": float(a[:, 0].mean()), "hp_frac": float(a[:, 1].mean()),
-                      "hp_loss_abs": float(b[:, 0].mean()),
-                      "human_hp_loss_abs": float(b[:, 1].mean()), "pass4": float(b[:, 2].mean())}
+                      "hp_loss_abs": float(b[:, 0].mean()), "human_hp_loss_abs": float(b[:, 1].mean()),
+                      "zero_loss": float((b[:, 0] == 0).mean()), "hp_le3": float((b[:, 0] <= 3).mean()),
+                      "pass4": float(b[:, 2].mean())}
         return out
