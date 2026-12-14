@@ -10,6 +10,19 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Free disk space
+        shell: bash
+        run: |
+          set -uo pipefail
+          echo "=== disk before cleanup ==="
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true
+          sudo apt-get clean || true
+          sudo docker image prune -af || true
+          echo "=== disk after cleanup ==="
+          df -h /
+
       - name: Download + split + upload to Release
         shell: bash
         env:
@@ -19,17 +32,79 @@ jobs:
           URL="https://archive.org/download/slay-the-data.-7z/SlayTheData.7z"
           WORK=/tmp/sts
           mkdir -p "$WORK"
+          cd "$WORK"
 
-          echo "=== download 7z ==="
-          curl -sSL --retry 3 --retry-delay 5 -C - \
-            "$URL" -o "$WORK/SlayTheData.7z" \
-            -w 'http=%{http_code} bytes=%{size_download} speed=%{speed_download}B/s\n'
-          ls -lh "$WORK/SlayTheData.7z"
+          # 期望字节数：优先取服务端 Content-Length，拿不到再用 torrent 记录的 29,074,129,887
+          HINT=29074129887
+          PROBE=$(curl -sSLI -m 60 "$URL" 2>/dev/null | tr -d '\r' \
+                  | awk 'tolower($1)=="content-length:"{v=$2} END{print v}' || true)
+          case "$PROBE" in
+            ''|*[!0-9]*) EXPECTED=$HINT ;;
+            *) if [ "$PROBE" -ge 1000000000 ]; then EXPECTED=$PROBE; else EXPECTED=$HINT; fi ;;
+          esac
+          echo "expected bytes: $EXPECTED (probe='${PROBE:-none}' hint=$HINT)"
+
+          echo "=== download 7z (resumable + stall-guarded) ==="
+          # 停滞判定：速度低于 200KB/s 且持续 120s 视为假死 -> 杀掉本轮 -> -C - 续传。
+          # 每轮上限 1800s；总下载预算 19200s（5h20m），给 split + upload 留出余量。
+          DEADLINE=$((SECONDS + 19200))
+          attempt=0
+          while :; do
+            attempt=$((attempt + 1))
+            cur=$(stat -c %s SlayTheData.7z 2>/dev/null || echo 0)
+            echo "attempt #$attempt: have=$cur / $EXPECTED bytes"
+            if [ "$cur" -ge "$EXPECTED" ]; then break; fi
+            if [ "$SECONDS" -ge "$DEADLINE" ]; then
+              echo "::error::download deadline reached at $cur / $EXPECTED bytes"
+              exit 1
+            fi
+            timeout 1800 curl -sSLf -C - \
+              --speed-limit 200k --speed-time 120 \
+              --retry 3 --retry-delay 5 \
+              "$URL" -o SlayTheData.7z \
+              -w 'http=%{http_code} added=%{size_download} speed=%{speed_download}B/s\n' \
+              || echo "curl exited rc=$? (stall/timeout), resuming"
+            cur=$(stat -c %s SlayTheData.7z 2>/dev/null || echo 0)
+            echo "attempt #$attempt done: have=$cur / $EXPECTED bytes (elapsed ${SECONDS}s)"
+            if [ "$cur" -ge "$EXPECTED" ]; then break; fi
+            sleep 5
+          done
+
+          SIZE=$(stat -c %s SlayTheData.7z)
+          echo "final size=$SIZE expected=$EXPECTED"
+          if [ "$SIZE" -ne "$EXPECTED" ]; then
+            echo "::error::size mismatch: $SIZE != $EXPECTED"
+            exit 1
+          fi
+          ls -lh SlayTheData.7z
+          echo "$SIZE" > .size
+
+          echo "=== disk before split ==="
+          df -h /
 
           echo "=== split into 1900MiB parts (<2GiB release limit) ==="
-          cd "$WORK"
           split -b 1900m -d -a 2 SlayTheData.7z part_
           ls -lh part_*
+          rm -f SlayTheData.7z
+          echo "=== disk after split (原始 7z 已删除) ==="
+          df -h /
+
+          echo "=== manifest + checksums (上传前先算，因为上传后会逐个删分片) ==="
+          sha256sum part_* > SHA256SUMS
+          python3 - <<'PY'
+          import hashlib, json, os
+          total = int(open('/tmp/sts/.size').read().strip())
+          parts = sorted(f for f in os.listdir('/tmp/sts') if f.startswith('part_'))
+          h = hashlib.sha256()
+          for p in parts:
+              with open('/tmp/sts/'+p,'rb') as f:
+                  for b in iter(lambda: f.read(1<<22), b''): h.update(b)
+          info = {"source":"https://archive.org/details/slay-the-data.-7z",
+                  "file":"SlayTheData.7z","size":total,
+                  "parts":parts,"part_size_mib":1900,"sha256":h.hexdigest()}
+          open('/tmp/sts/manifest.json','w').write(json.dumps(info,indent=2))
+          print(json.dumps(info,indent=2))
+          PY
 
           echo "=== create release ==="
           TAG="slaythedata-7z-$(date +%Y%m%d)"
@@ -41,22 +116,9 @@ jobs:
           for p in part_*; do
             echo "uploading $p"
             gh release upload "$TAG" "$WORK/$p" --clobber --repo "${GITHUB_REPOSITORY}"
+            rm -f "$WORK/$p"
           done
 
-          echo "=== manifest + checksums ==="
-          sha256sum "$WORK"/part_* > "$WORK/SHA256SUMS"
-          python3 - <<'PY'
-          import hashlib, json, os
-          parts = sorted(f for f in os.listdir('/tmp/sts') if f.startswith('part_'))
-          h = hashlib.sha256()
-          for p in parts:
-              with open('/tmp/sts/'+p,'rb') as f:
-                  for b in iter(lambda: f.read(1<<22), b''): h.update(b)
-          info = {"source":"https://archive.org/details/slay-the-data.-7z",
-                  "file":"SlayTheData.7z","size":os.path.getsize('/tmp/sts/SlayTheData.7z'),
-                  "parts":parts,"part_size_mib":1900,"sha256":h.hexdigest()}
-          open('/tmp/sts/manifest.json','w').write(json.dumps(info,indent=2))
-          print(json.dumps(info,indent=2))
-          PY
+          echo "=== upload manifest + checksums ==="
           gh release upload "$TAG" "$WORK/SHA256SUMS" "$WORK/manifest.json" --clobber --repo "${GITHUB_REPOSITORY}"
           echo "=== RELEASE_TAG=$TAG ==="
