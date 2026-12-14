@@ -1,0 +1,59 @@
+name: Probe - download args for archive.org 7z
+
+# 一次性诊断：2026-12-14 run 49221996455 下载 5h20m 只拿到 0 字节，
+# 而同仓库 12-13 的 smoke 测试用 -r 拿到 206 / 5.4 MB/s。
+# 这里逐项对比 curl 参数，定位是哪个选项导致 0 字节。
+
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Compare curl variants
+        shell: bash
+        run: |
+          set -u
+          URL="https://archive.org/download/slay-the-data.-7z/SlayTheData.7z"
+          curl --version | head -1
+
+          try() {
+            local name="$1"; shift
+            local f="/tmp/probe_$(echo "$name" | tr -c 'a-zA-Z0-9' '_').bin"
+            rm -f "$f"
+            echo ""
+            echo "===== [$name] curl $* ====="
+            timeout 90 curl "$@" "$URL" -o "$f" \
+              -w 'curl_writeout: http=%{http_code} bytes=%{size_download} speed=%{speed_download}B/s\n' \
+              2>&1 | sed 's/^/  /'
+            local rc=${PIPESTATUS[0]}
+            echo "  rc=$rc file=$(stat -c %s "$f" 2>/dev/null || echo MISSING)"
+            rm -f "$f"
+          }
+
+          # A 对照组：与 12-13 成功的 smoke 一致（Range 1MB）
+          try A_control_range -sSL -r 0-1048575
+
+          # B 加 -f
+          try B_with_f -sSLf -r 0-1048575
+
+          # C 只加 -C -（用 --max-time 截断，避免拉整个文件）
+          try C_continue -sSLf -C - --max-time 15
+
+          # D 只加速度阈值
+          try D_speedflags -sSLf --speed-limit 200k --speed-time 120 -r 0-1048575
+
+          # E 与失败 run 完全一致的参数组合
+          try E_exact_combo -sSLf -C - --speed-limit 200k --speed-time 120 --retry 3 --retry-delay 5 --max-time 20
+
+          # F HEAD 探测（原 workflow 用来取 Content-Length 的方式）
+          echo ""
+          echo "===== [F_head_probe] curl -sSLI -m 60 ====="
+          timeout 90 curl -sSLI -m 60 "$URL" 2>&1 | tr -d '\r' | grep -iE "^HTTP/|^content-length:|^content-range:|^location:" | sed 's/^/  /'
+          echo "  rc=$?"
+
+          echo ""
+          echo "===== 结论提示 ====="
+          echo "若 A 有字节而 E 为 0，则 E 中某个选项是元凶；逐项看 B/C/D 谁的 bytes=0。"
