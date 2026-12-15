@@ -1,0 +1,42 @@
+name: Probe - spirelogs.com reachability
+
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: DNS resolution
+        run: |
+          echo "== getent ahosts spirelogs.com =="
+          getent ahosts spirelogs.com || echo "getent failed"
+          echo "== nslookup =="
+          (nslookup spirelogs.com || true)
+          echo "== dig =="
+          (dig +short spirelogs.com A || true)
+          (dig +short www.spirelogs.com A || true)
+
+      - name: HTTP checks
+        run: |
+          for u in https://spirelogs.com https://www.spirelogs.com http://spirelogs.com http://www.spirelogs.com; do
+            echo "===== $u ====="
+            rm -f /tmp/body /tmp/hdr
+            curl -sS -L -m 30 -o /tmp/body -D /tmp/hdr \
+              -w "http=%{http_code} ip=%{remote_ip} time=%{time_total} size=%{size_download}\n" "$u" || echo "curl_exit=$?"
+            echo "--- headers ---"
+            head -20 /tmp/hdr 2>/dev/null || true
+            echo "--- body first 600 ---"
+            head -c 600 /tmp/body 2>/dev/null || true
+            echo
+          done
+
+      - name: Wayback snapshots
+        run: |
+          echo "== availability API =="
+          curl -sS -m 30 "https://archive.org/wayback/available?url=spirelogs.com" || true
+          echo
+          echo "== CDX last 10 =="
+          curl -sS -m 30 "http://web.archive.org/cdx/search/cdx?url=spirelogs.com&output=json&limit=-10&fl=timestamp,original,statuscode,mimetype" || true
+          echo
