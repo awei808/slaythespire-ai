@@ -39,14 +39,18 @@ def norm(s):
 
 
 def card_table():
+    """Resolve internal IDs and only unambiguous display names to raw card ids."""
     tab = {}
-    for i, (disp, idd) in enumerate(zip(CARD_NAMES, CARD_IDS)):
-        for key in (disp, idd):
-            tab.setdefault(norm(key), i)
-    # The human file uses the internal starter ids; the display table has four Strike/Defend variants.
-    tab[norm("Strike_G")] = next(i for i, x in enumerate(CARD_IDS) if x == "Strike_G")
-    tab[norm("Defend_G")] = next(i for i, x in enumerate(CARD_IDS) if x == "Defend_G")
-    tab[norm("AscendersBane")] = next(i for i, x in enumerate(CARD_IDS) if x == "AscendersBane")
+    aliases = {}
+    for i, (disp, ident) in enumerate(zip(CARD_NAMES, CARD_IDS)):
+        if ident:
+            tab[norm(ident)] = i
+        for key in (disp, ident):
+            if key:
+                aliases.setdefault(norm(key), set()).add(i)
+    for key, ids in aliases.items():
+        if len(ids) == 1:
+            tab[key] = next(iter(ids))
     return tab
 
 
@@ -242,51 +246,126 @@ def deck_at(run, floor):
     return deck
 
 
-def relics_at(run, floor):
-    out = [relic_of(name) for name in SILENT_START]
-    if any(x is None for x in out):
-        return None
+def relic_state(run, floor, *, include_floor=False, strict=False):
+    """Canonical relic names held before ``floor`` or after its gains/losses when inclusive."""
+    held = []
+    unresolved = False
+
+    def canonical(name):
+        rid = relic_of(name) if isinstance(name, str) else None
+        return RELIC_NAMES[rid] if rid is not None else None
+
+    def gain(name):
+        nonlocal unresolved
+        name = canonical(name)
+        if name is None:
+            unresolved = True
+            return
+        if name == canonical("Ring of the Serpent"):
+            snake = canonical("Ring of the Snake")
+            if snake in held:
+                held.remove(snake)
+        if name not in held:
+            held.append(name)
+
+    # obtain_stats[0] records the starting relics with value 0, including Neow swaps and
+    # floor-0 relics such as those granted by Calling Bell. Never infer these from final order.
+    obtain_stats = (run.get("relic_stats") or {}).get("obtain_stats") or []
+    bonus = run.get("neow_bonus") or ""
+    has_initial_stats = bool(obtain_stats and isinstance(obtain_stats[0], dict))
+    if has_initial_stats:
+        for name, at in obtain_stats[0].items():
+            try:
+                initial = float(at) == 0
+            except (TypeError, ValueError):
+                initial = False
+            if initial:
+                gain(name)
+    else:
+        if bonus != "BOSS_RELIC":
+            gain("Ring of the Snake")
+        if bonus == "THREE_ENEMY_KILL":
+            gain("Neows Lament")
+
+    # When obtain_stats is missing, recover only final relics with no logged acquisition.
+    # This is an unordered set difference, never a guess based on final relic order.
+    if not has_initial_stats:
+        logged = set()
+        for z in run.get("relics_obtained") or []:
+            name = canonical(z.get("key"))
+            if name is not None:
+                logged.add(name)
+        for event in run.get("event_choices") or []:
+            logged.update(name for name in (canonical(x) for x in (event.get("relics_obtained") or []))
+                          if name is not None)
+        for name in (canonical(x) for x in (run.get("items_purchased") or [])):
+            if name is not None:
+                logged.add(name)
+        for z in run.get("boss_relics") or []:
+            name = canonical(z.get("picked"))
+            if name is not None:
+                logged.add(name)
+        final = {canonical(x) for x in (run.get("relics") or [])}
+        for name in sorted(final - logged - {None}):
+            gain(name)
+
+    timeline = []
+    order = 0
+
+    def add(at, action, names):
+        nonlocal order, unresolved
+        try:
+            at = float(at or 0)
+        except (TypeError, ValueError):
+            at = 0.0
+        included = at <= floor if include_floor else at < floor
+        for name in names or []:
+            normalized = canonical(name)
+            if normalized is None:
+                unresolved |= strict and included
+                continue
+            timeline.append((at, order, action, normalized))
+            order += 1
+
     for z in run.get("relics_obtained") or []:
-        if float(z.get("floor", 0) or 0) < floor:
-            rid = relic_of(z.get("key"))
-            if rid is None:
-                return None
-            out.append(rid)
-    for e in run.get("event_choices") or []:
-        if float(e.get("floor", 0) or 0) < floor:
-            for name in e.get("relics_obtained") or []:
-                rid = relic_of(name)
-                if rid is None:
-                    return None
-                out.append(rid)
-            for name in e.get("relics_lost") or []:
-                rid = relic_of(name)
-                if rid is not None:
-                    out = [x for x in out if x != rid]
-    for f, item in zip(run.get("item_purchase_floors") or [], run.get("items_purchased") or []):
-        if float(f or 0) < floor and relic_of(item) is not None:
-            out.append(relic_of(item))
-    for k, br in enumerate(run.get("boss_relics") or []):
-        if 17 + 17 * k < floor and br.get("picked"):
-            rid = relic_of(br["picked"])
-            if rid is None:
-                return None
-            out.append(rid)
-    # Neow relics whose acquisition is not logged elsewhere
-    nb = run.get("neow_bonus") or ""
-    unaccounted = [relic_of(x) for x in (run.get("relics") or []) if relic_of(x) is not None and
-                   relic_of(x) not in out]
-    if nb == "THREE_ENEMY_KILL" and relic_of("Neows Lament") not in out:
-        out.append(relic_of("Neows Lament"))
-    elif nb in ("BOSS_RELIC", "RANDOM_COMMON_RELIC", "ONE_RARE_RELIC", "THREE_SMALL_POTIONS"):
-        if unaccounted:
-            out.append(unaccounted[0])
-    seen, dedup = set(), []
-    for x in out:
-        if x is not None and x not in seen:
-            seen.add(x)
-            dedup.append(x)
-    return dedup
+        add(z.get("floor"), "gain", [z.get("key")])
+    for event in run.get("event_choices") or []:
+        at = event.get("floor")
+        add(at, "gain", event.get("relics_obtained"))
+        add(at, "lose", event.get("relics_lost"))
+    for at, name in zip(run.get("item_purchase_floors") or [], run.get("items_purchased") or []):
+        if relic_of(name) is not None:
+            add(at, "gain", [name])
+        elif card_of(name)[0] is None and bot_of(name) is None:
+            try:
+                purchased = float(at or 0)
+            except (TypeError, ValueError):
+                purchased = 0.0
+            unresolved |= strict and (purchased <= floor if include_floor else purchased < floor)
+    for i, z in enumerate(run.get("boss_relics") or []):
+        if z.get("picked"):
+            add(17 + 17 * i, "gain", [z["picked"]])
+
+    for at, _, action, name in sorted(timeline):
+        if at > floor or (not include_floor and at >= floor):
+            break
+        if action == "gain":
+            gain(name)
+        elif name in held:
+            held.remove(name)
+    if bonus == "BOSS_RELIC":
+        snake = canonical("Ring of the Snake")
+        if snake in held:
+            held.remove(snake)
+    return None if strict and unresolved else held
+
+
+def relics_at(run, floor):
+    """Raw relic IDs held before the fight on ``floor``; 0 (Akabeko) is valid."""
+    names = relic_state(run, floor, strict=True)
+    if names is None:
+        return None
+    return [rid for name in names if (rid := relic_of(name)) is not None]
 
 
 def potions_at(run, floor):

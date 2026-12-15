@@ -103,9 +103,26 @@ STRENGTH = ["Inflame", "Spot Weakness", "Limit Break", "Demon Form", "Flex", "He
 
 
 def card_ids(names):
-    """Observation ids (enum value + 1) for game card names as in native.CARD_NAMES."""
-    all_names = list(native.CARD_NAMES)
-    return np.array([all_names.index(c) + 1 for c in names])
+    """Observation ids (raw enum value + 1), accepting unique display names or internal card IDs."""
+    display_ids = {}
+    internal_ids = {}
+    for raw, (display, ident) in enumerate(zip(native.CARD_NAMES, native.CARD_IDS)):
+        if raw == 0:
+            continue
+        display_ids.setdefault(display, []).append(raw + 1)
+        internal_ids[ident] = raw + 1
+    out = []
+    for name in names:
+        if name in internal_ids:
+            out.append(internal_ids[name])
+            continue
+        matches = display_ids.get(name, ())
+        if len(matches) != 1:
+            if matches:
+                raise ValueError(f"ambiguous card display name {name!r}; use a character-specific internal ID")
+            raise KeyError(f"unknown card name or ID: {name!r}")
+        out.append(matches[0])
+    return np.asarray(out)
 
 
 def deck_synergy(names, weight=0.05):

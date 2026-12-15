@@ -19,9 +19,33 @@ sys.path.insert(0, str(ROOT / "bindings"))
 sys.path.insert(0, str(ROOT / "build" / "core" / "Release"))
 from sts_rl import native  # noqa: E402
 
-# Raw enum ids: cards have INVALID at 0, so the raw id equals the index in CARD_NAMES.
-CARD_RAW_ID = {name: i for i, name in enumerate(native.CARD_NAMES) if i > 0}
-RELIC_RAW_ID = {name: i for i, name in enumerate(native.RELIC_NAMES)}
+# Resolve cards by unique internal ID. Display names are aliases only when unique; the
+# generic Silent starter names are pinned to their *_G variants for this curriculum.
+CARD_RAW_ID = {}
+_card_display_ids = {}
+for i, (display, ident) in enumerate(zip(native.CARD_NAMES, native.CARD_IDS)):
+    if i == 0:
+        continue
+    if ident in CARD_RAW_ID:
+        raise ValueError(f"duplicate internal card ID {ident!r}")
+    CARD_RAW_ID[ident] = i
+    _card_display_ids.setdefault(display, []).append((ident, i))
+for display, rows in _card_display_ids.items():
+    if len(rows) == 1:
+        CARD_RAW_ID[display] = rows[0][1]
+    elif display in ("Strike", "Defend"):
+        silent_id = f"{display}_G"
+        CARD_RAW_ID[display] = next(raw for ident, raw in rows if ident == silent_id)
+    else:
+        raise ValueError(f"ambiguous card display name {display!r}: {[ident for ident, _ in rows]}")
+
+RELIC_RAW_ID = {}
+for i, display in enumerate(native.RELIC_NAMES):
+    if display == "Invalid":
+        continue
+    if display in RELIC_RAW_ID:
+        raise ValueError(f"ambiguous relic display name {display!r}")
+    RELIC_RAW_ID[display] = i
 ENC = {name: i for i, name in enumerate(native.ENCOUNTER_NAMES)}
 ROOM = {"MONSTER": 4, "ELITE": 3, "BOSS": 6}
 

@@ -90,12 +90,17 @@ SPEC = {
 def build():
     n = len(native.CARD_NAMES)
     table = np.zeros((2, n, len(COLUMNS)), np.float32)
-    ids = {name: i for i, name in enumerate(native.CARD_NAMES)}
+    ids = {}
+    for i, name in enumerate(native.CARD_NAMES):
+        ids.setdefault(name, []).append(i)
     missing = [name for name in SPEC if name not in ids]
+    ambiguous = {name: ids[name] for name in SPEC if len(ids.get(name, ())) != 1}
     if missing:
         raise KeyError(f"cards not in native.CARD_NAMES: {missing}")
+    if ambiguous:
+        raise ValueError(f"ambiguous card display names in SPEC: {ambiguous}")
     for name, spec in SPEC.items():
-        i = ids[name]
+        i = ids[name][0]
         for col, (base, up) in spec.items():
             k = COLUMNS.index(col)
             table[0, i, k] = base

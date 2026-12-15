@@ -25,7 +25,8 @@ import torch
 from torch import nn
 from torch.utils.data import DataLoader, TensorDataset
 
-from human_fights import card_of, relic_of
+from human_fights import card_of, relic_of, relic_state
+from sts_rl import native
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
@@ -33,7 +34,7 @@ DEFAULT_DATA = ROOT.parent / "data" / "sts_human" / "final_2020_11_30" / "human_
 ROOM_TYPES = ["M", "?", "R", "E", "BOSS", "$", "T"]
 STARTER = {"Strike_G": 5, "Defend_G": 5, "Survivor": 1, "Neutralize": 1, "AscendersBane": 1}
 SKIP_PICKS = {"", "SKIP", "NONE", None, "Singing Bowl"}
-ACT_BY_FLOOR = ((16, 1), (33, 2), (50, 3), (10 ** 9, 4))
+ACT_BY_FLOOR = ((17, 1), (34, 2), (52, 3), (10 ** 9, 4))
 
 
 def base_card(name):
@@ -49,6 +50,15 @@ def act_of(floor):
         if floor <= last:
             return act
     return 4
+
+
+def path_floor(index):
+    """Map path_taken's index to the game floor; boss-treasure floors are omitted."""
+    floor = index + 1
+    for skipped in (17, 34, 52):
+        if floor >= skipped:
+            floor += 1
+    return floor
 
 
 def load_runs(path, all_outcomes=False):
@@ -104,29 +114,36 @@ def split_runs(runs, seed=0, test_source=None):
     return order[:a], order[a:b], order[b:]
 
 
+def canonical_relic(name):
+    """Return the simulator display name for a run-history relic name."""
+    rid = relic_of(name) if isinstance(name, str) else None
+    return native.RELIC_NAMES[rid] if rid is not None else None
+
+
 def vocabularies(runs):
-    cards, relics = set(STARTER), {"Ring of the Snake"}
+    cards, relics = set(STARTER), {canonical_relic("Ring of the Snake")}
     for r in runs:
         cards.update(names(r.get("master_deck")))
-        relics.update(x for x in (r.get("relics") or []) if isinstance(x, str))
+        relic_sources = [r.get("relics") or []]
+        relic_sources.extend([[z.get("key")] for z in (r.get("relics_obtained") or [])])
+        relic_sources.extend([[name for name in (z.get("picked"), *(z.get("not_picked") or []))]
+                              for z in (r.get("boss_relics") or [])])
+        for event in r.get("event_choices") or []:
+            relic_sources.extend([event.get("relics_obtained") or [], event.get("relics_lost") or []])
+        relic_sources.append([name for name in (r.get("items_purchased") or [])
+                              if isinstance(name, str) and relic_of(name) is not None])
+        for source in relic_sources:
+            for name in source:
+                canonical = canonical_relic(name)
+                if canonical is not None:
+                    relics.add(canonical)
         for c in r.get("card_choices") or []:
             cards.update(names(c.get("not_picked")))
             if c.get("picked") not in SKIP_PICKS:
                 cards.add(base_card(c["picked"]))
-        for z in r.get("relics_obtained") or []:
-            if isinstance(z.get("key"), str):
-                relics.add(z["key"])
-        for z in r.get("boss_relics") or []:
-            if isinstance(z.get("picked"), str):
-                relics.add(z["picked"])
-            relics.update(x for x in (z.get("not_picked") or []) if isinstance(x, str))
-        # A shop purchase can be a card, a relic, or a potion.  Only cards may enter the card vocabulary;
-        # purchased relics are state, not deck cards (the old code added all three and treated relics as cards).
         for name in r.get("items_purchased") or []:
             if isinstance(name, str) and card_of(name)[0] is not None:
                 cards.add(base_card(name))
-            elif isinstance(name, str) and relic_of(name) is not None:
-                relics.add(name)
         for name in r.get("items_purged") or []:
             if isinstance(name, str) and card_of(name)[0] is not None:
                 cards.add(base_card(name))
@@ -134,7 +151,7 @@ def vocabularies(runs):
             for key in ("cards_obtained", "cards_removed", "cards_transformed", "cards_upgraded"):
                 cards.update(n for n in names(z.get(key)) if card_of(n)[0] is not None)
     card_list = ["<pad>", "<unk>"] + sorted(c for c in cards if c)
-    relic_list = ["<pad>", "<unk>"] + sorted(c for c in relics if c)
+    relic_list = ["<pad>", "<unk>"] + sorted(relics)
     return card_list, relic_list
 
 
@@ -149,23 +166,11 @@ def hp_gold(run, floor):
     return (float(h) / float(m) if m else 0.0), float(m), float(g)
 
 
-def relic_set(run, floor, relics):
-    out = {"Ring of the Snake"}
-    for z in run.get("relics_obtained") or []:
-        if float(z.get("floor", 0) or 0) <= floor:
-            out.add(z.get("key"))
-    for k, threshold in enumerate((17, 34, 51)):
-        choices = run.get("boss_relics") or []
-        if floor >= threshold and k < len(choices):
-            out.add(choices[k].get("picked"))
-    # Event relics and shop purchases are not in relics_obtained but are worn at later screens.
-    for e in run.get("event_choices") or []:
-        if float(e.get("floor", 0) or 0) <= floor:
-            out.update(e.get("relics_obtained") or [])
-    for f, name in zip(run.get("item_purchase_floors") or [], run.get("items_purchased") or []):
-        if float(f or 0) <= floor and relic_of(name) is not None:
-            out.add(name)
-    return {r for r in out if r in relics}
+def relic_set(run, floor, relics=None):
+    """Canonical relic names held after applying all logged changes through ``floor``."""
+    held = set(relic_state(run, floor, include_floor=True))
+    allowed = None if relics is None else {canonical_relic(x) for x in relics}
+    return {name for name in held if name is not None and (allowed is None or name in allowed)}
 
 
 def event_ops(run, card_ids):
@@ -279,14 +284,13 @@ def route_dataset(runs, indices, card_ids):
         for j, room in enumerate(path):
             if room not in ROOM_TYPES:
                 continue
-            floor = j + 1
+            floor = path_floor(j)
             # The state before the choice: previous floor's HP/gold; no future information.
             prev = max(1, floor - 1)
             frac, max_hp, gold = hp_gold(run, prev)
             deck_size = len(STARTER) + sum(1 for c in picks if float(c.get("floor", 0) or 0) < floor
                                            and c.get("picked") not in SKIP_PICKS)
-            relic_count = 1 + sum(1 for z in (run.get("relics_obtained") or [])
-                                  if float(z.get("floor", 0) or 0) < floor)
+            relic_count = len(relic_set(run, max(0, floor - 1)))
             last = np.zeros((3, len(ROOM_TYPES)), np.float32)
             for k, back in enumerate((3, 2, 1)):
                 if j - back >= 0 and path[j - back] in ROOM_TYPES:
@@ -313,8 +317,7 @@ def campfire_dataset(runs, indices, card_ids):
             frac, max_hp, gold = hp_gold(run, max(1, int(floor) - 1))
             deck_size = len(STARTER) + sum(1 for q in picks if float(q.get("floor", 0) or 0) < floor
                                            and q.get("picked") not in SKIP_PICKS)
-            relic_count = 1 + sum(1 for z in (run.get("relics_obtained") or [])
-                                  if float(z.get("floor", 0) or 0) < floor)
+            relic_count = len(relic_set(run, max(0, int(floor) - 1)))
             xs.append([floor / 56.0, act_of(floor) / 4.0, frac, max_hp / 100.0, gold / 300.0,
                        deck_size / 40.0, relic_count / 20.0])
             ys.append(("REST", "SMITH", "RECALL").index(key)); groups.append(ri)
