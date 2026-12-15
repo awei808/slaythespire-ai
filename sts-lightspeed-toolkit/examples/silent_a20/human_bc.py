@@ -25,6 +25,8 @@ import torch
 from torch import nn
 from torch.utils.data import DataLoader, TensorDataset
 
+from human_fights import card_of, relic_of
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 DEFAULT_DATA = ROOT.parent / "data" / "sts_human" / "final_2020_11_30" / "human_runs_silent_a20.jsonl"
@@ -118,11 +120,19 @@ def vocabularies(runs):
             if isinstance(z.get("picked"), str):
                 relics.add(z["picked"])
             relics.update(x for x in (z.get("not_picked") or []) if isinstance(x, str))
-        cards.update(names(r.get("items_purchased")))
-        cards.update(names(r.get("items_purged")))
+        # A shop purchase can be a card, a relic, or a potion.  Only cards may enter the card vocabulary;
+        # purchased relics are state, not deck cards (the old code added all three and treated relics as cards).
+        for name in r.get("items_purchased") or []:
+            if isinstance(name, str) and card_of(name)[0] is not None:
+                cards.add(base_card(name))
+            elif isinstance(name, str) and relic_of(name) is not None:
+                relics.add(name)
+        for name in r.get("items_purged") or []:
+            if isinstance(name, str) and card_of(name)[0] is not None:
+                cards.add(base_card(name))
         for z in r.get("event_choices") or []:
             for key in ("cards_obtained", "cards_removed", "cards_transformed", "cards_upgraded"):
-                cards.update(names(z.get(key)))
+                cards.update(n for n in names(z.get(key)) if card_of(n)[0] is not None)
     card_list = ["<pad>", "<unk>"] + sorted(c for c in cards if c)
     relic_list = ["<pad>", "<unk>"] + sorted(c for c in relics if c)
     return card_list, relic_list
@@ -148,6 +158,13 @@ def relic_set(run, floor, relics):
         choices = run.get("boss_relics") or []
         if floor >= threshold and k < len(choices):
             out.add(choices[k].get("picked"))
+    # Event relics and shop purchases are not in relics_obtained but are worn at later screens.
+    for e in run.get("event_choices") or []:
+        if float(e.get("floor", 0) or 0) <= floor:
+            out.update(e.get("relics_obtained") or [])
+    for f, name in zip(run.get("item_purchase_floors") or [], run.get("items_purchased") or []):
+        if float(f or 0) <= floor and relic_of(name) is not None:
+            out.add(name)
     return {r for r in out if r in relics}
 
 
@@ -155,18 +172,21 @@ def event_ops(run, card_ids):
     """(floor, +1/-1, card) changes once each, in floor order; the card pick loop applies them as a pointer."""
     ops = []
     for f, name in zip(run.get("item_purchase_floors") or [], run.get("items_purchased") or []):
-        if isinstance(name, str) and base_card(name) in card_ids:
-            ops.append((float(f), 1, base_card(name)))
+        if isinstance(name, str) and card_of(name)[0] is not None:
+            card = base_card(name)
+            if card in card_ids:
+                ops.append((float(f), 1, card))
     for f, name in zip(run.get("items_purged_floors") or [], run.get("items_purged") or []):
-        if isinstance(name, str):
+        if isinstance(name, str) and card_of(name)[0] is not None:
             ops.append((float(f), -1, base_card(name)))
     for z in run.get("event_choices") or []:
         floor = float(z.get("floor", 0) or 0)
         for name in names(z.get("cards_obtained")):
-            if name in card_ids:
+            if card_of(name)[0] is not None and name in card_ids:
                 ops.append((floor, 1, name))
         for name in names(z.get("cards_removed")):
-            ops.append((floor, -1, name))
+            if card_of(name)[0] is not None:
+                ops.append((floor, -1, name))
     return sorted(ops, key=lambda x: x[0])
 
 
