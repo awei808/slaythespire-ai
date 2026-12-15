@@ -1,4 +1,4 @@
-name: Probe - spirelogs.com reachability
+name: Probe - spirelogs.com TLS and host details
 
 on:
   workflow_dispatch:
@@ -8,35 +8,39 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: DNS resolution
+      - name: TLS certificate
         run: |
-          echo "== getent ahosts spirelogs.com =="
-          getent ahosts spirelogs.com || echo "getent failed"
-          echo "== nslookup =="
-          (nslookup spirelogs.com || true)
-          echo "== dig =="
-          (dig +short spirelogs.com A || true)
-          (dig +short www.spirelogs.com A || true)
+          echo "== openssl s_client =="
+          timeout 25 openssl s_client -connect spirelogs.com:443 -servername spirelogs.com -showcerts </dev/null 2>&1 | grep -E "subject=|issuer=|notBefore|notAfter|verify|Verification|depth=|CN =|Server certificate|---" | head -40
 
-      - name: HTTP checks
+      - name: curl -k verbose
         run: |
-          for u in https://spirelogs.com https://www.spirelogs.com http://spirelogs.com http://www.spirelogs.com; do
-            echo "===== $u ====="
-            rm -f /tmp/body /tmp/hdr
-            curl -sS -L -m 30 -o /tmp/body -D /tmp/hdr \
-              -w "http=%{http_code} ip=%{remote_ip} time=%{time_total} size=%{size_download}\n" "$u" || echo "curl_exit=$?"
-            echo "--- headers ---"
-            head -20 /tmp/hdr 2>/dev/null || true
-            echo "--- body first 600 ---"
-            head -c 600 /tmp/body 2>/dev/null || true
-            echo
+          echo "===== curl -k https://spirelogs.com ====="
+          curl -kv -m 25 https://spirelogs.com -o /tmp/body -D /tmp/hdr 2>&1 | tail -40
+          echo "--- headers ---"; head -15 /tmp/hdr 2>/dev/null || true
+          echo "--- body ---"; head -c 800 /tmp/body 2>/dev/null || true; echo
+
+      - name: HTTP to IP with Host header
+        run: |
+          for port in 80 443; do
+            echo "===== 162.4.84.240:$port ====="
+            curl -sv -m 15 -H "Host: spirelogs.com" "http://162.4.84.240:$port/" -o /tmp/b -D /tmp/h 2>&1 | tail -12
+            head -c 300 /tmp/b 2>/dev/null || true; echo
           done
 
-      - name: Wayback snapshots
+      - name: DNS records and whois
         run: |
-          echo "== availability API =="
-          curl -sS -m 30 "https://archive.org/wayback/available?url=spirelogs.com" || true
-          echo
-          echo "== CDX last 10 =="
-          curl -sS -m 30 "http://web.archive.org/cdx/search/cdx?url=spirelogs.com&output=json&limit=-10&fl=timestamp,original,statuscode,mimetype" || true
+          echo "== A/AAAA/NS/MX/SOA =="
+          dig +noall +answer spirelogs.com A || true
+          dig +short spirelogs.com AAAA || true
+          dig +noall +answer spirelogs.com NS || true
+          dig +noall +answer spirelogs.com MX || true
+          dig +short spirelogs.com SOA || true
+          echo "== whois =="
+          (whois 162.4.84.240 2>/dev/null || echo "whois not installed") | grep -iE "netname|orgname|org-name|descr|country|inetnum|organisation" | head -12
+
+      - name: Wayback CDX sample
+        run: |
+          echo "== last 15 snapshots (status/timestamp) =="
+          curl -sS -m 60 "http://web.archive.org/cdx/search/cdx?url=spirelogs.com&output=json&limit=-15&fl=timestamp,original,statuscode" || echo "cdx failed"
           echo
