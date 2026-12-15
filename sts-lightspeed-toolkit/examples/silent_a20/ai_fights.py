@@ -6,7 +6,7 @@ recorded fights (episodes.jsonl) and reconstructs the exact pre-fight deck/relic
 average hp fraction for the same encounter and act.  It needs no human deck reconstruction.
 
     python examples/silent_a20/ai_fights.py --episodes runs/silent_a20_human/episodes.jsonl \
-        --out data/sts_human/ai_fights_a20.jsonl
+        --out data/sts_human/final_2020_11_30/ai_fights_a20.jsonl
 """
 import argparse
 import json
@@ -17,26 +17,27 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parents[1] / "bindings"))
-from human_fights import CARD, ENCOUNTER, ROOM, card_of, norm, relic_of  # noqa: E402
+from human_fights import CARD, ENCOUNTER, ROOM, card_of, load_runs, norm, relic_of  # noqa: E402
 from sts_rl import native  # noqa: E402
 
 
 def human_reference(path):
-    """(encounter, act) -> mean damage / max_hp; and act averages."""
-    x = json.load(open(path, encoding="utf-8"))
+    """(encounter, act) -> mean damage / max_hp; and act averages.
+
+    ``path`` may be the old columnar export or the post-2020-11-30 cleaned JSONL.
+    """
     by = defaultdict(list)
     act_all = defaultdict(list)
-    for i in range(len(x["play_id"])):
-        if x["character_chosen"][str(i)] != "THE_SILENT" or not x["victory"][str(i)]:
+    for run in load_runs(path):
+        if run.get("character_chosen") != "THE_SILENT" or not run.get("victory"):
             continue
-        if x["ascension_level"][str(i)] != 20 or x["floor_reached"][str(i)] != 57:
+        if run.get("ascension_level") != 20 or run.get("floor_reached") != 57:
             continue
-        hp = x["current_hp_per_floor"][str(i)]
-        mh = x["max_hp_per_floor"][str(i)]
-        for d in x["damage_taken"][str(i)] or []:
+        mh = run.get("max_hp_per_floor") or []
+        for d in run.get("damage_taken") or []:
             f = int(d["floor"])
             act = 1 if f <= 17 else 2 if f <= 34 else 3 if f <= 52 else 4
-            m = int(mh[f - 2]) if 2 <= f <= len(mh) + 1 else int(mh[0])
+            m = int(mh[f - 2]) if 2 <= f <= len(mh) + 1 else int(mh[0]) if mh else 0
             if m <= 0:
                 continue
             frac = max(0.0, min(1.0, float(d.get("damage", 0)) / m))
@@ -112,8 +113,8 @@ def relics_at(ep, floor):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--episodes", default=str(HERE.parents[1] / "runs" / "silent_a20_human" / "episodes.jsonl"))
-    ap.add_argument("--human", default=str(HERE.parents[2] / "data" / "sts_human" / "A20runs.json"))
-    ap.add_argument("--out", default=str(HERE.parents[2] / "data" / "sts_human" / "ai_fights_a20.jsonl"))
+    ap.add_argument("--human", default=str(HERE.parents[2] / "data" / "sts_human" / "final_2020_11_30" / "human_runs_silent_a20.jsonl"))
+    ap.add_argument("--out", default=str(HERE.parents[2] / "data" / "sts_human" / "final_2020_11_30" / "ai_fights_a20.jsonl"))
     ap.add_argument("--max-fights", type=int, default=0)
     a = ap.parse_args()
     href, hact = human_reference(a.human)

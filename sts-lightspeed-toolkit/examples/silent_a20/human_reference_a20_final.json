@@ -1,0 +1,587 @@
+{
+ "schema": 1,
+ "source": "../data/sts_human/final_2020_11_30/human_runs_silent_a20.jsonl",
+ "source_sha256": "8917bd8ef2ed4eb05b9e4538aef78a6d0bd81a5b5fde602844e1112326dc9332",
+ "min_build": "2020-11-30",
+ "character": "THE_SILENT",
+ "ascension": 20,
+ "runs": 830,
+ "wins": 430,
+ "hp_by_floor": [
+  0.8523,
+  0.8212,
+  0.797,
+  0.7614,
+  0.7214,
+  0.6798,
+  0.609,
+  0.5574,
+  0.5589,
+  0.5245,
+  0.4997,
+  0.485,
+  0.4607,
+  0.4254,
+  0.4638,
+  0.3515,
+  0.84,
+  0.7862,
+  0.7591,
+  0.7336,
+  0.7065,
+  0.6798,
+  0.6844,
+  0.6577,
+  0.6407,
+  0.6421,
+  0.6327,
+  0.6293,
+  0.6211,
+  0.6205,
+  0.6075,
+  0.6576,
+  0.5502,
+  0.8893,
+  0.8798,
+  0.8705,
+  0.8446,
+  0.827,
+  0.8181,
+  0.8056,
+  0.8045,
+  0.7972,
+  0.7979,
+  0.7901,
+  0.7906,
+  0.7872,
+  0.7993,
+  0.7959,
+  0.8318,
+  0.7257,
+  0.6312,
+  0.9035,
+  0.9394,
+  0.9554,
+  0.8786,
+  0.5674
+ ],
+ "hp_floor_n": [
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430,
+  430
+ ],
+ "encounter_act": {
+  "2fungibeasts|1": {
+   "encounter": "2fungibeasts",
+   "act": 1,
+   "n": 170,
+   "damage_frac": 0.0177,
+   "turns": 3.04
+  },
+  "2louse|1": {
+   "encounter": "2louse",
+   "act": 1,
+   "n": 324,
+   "damage_frac": 0.0147,
+   "turns": 3.09
+  },
+  "2orbwalkers|3": {
+   "encounter": "2orbwalkers",
+   "act": 3,
+   "n": 113,
+   "damage_frac": 0.1123,
+   "turns": 3.5
+  },
+  "2thieves|2": {
+   "encounter": "2thieves",
+   "act": 2,
+   "n": 178,
+   "damage_frac": 0.0823,
+   "turns": 3.44
+  },
+  "3byrds|2": {
+   "encounter": "3byrds",
+   "act": 2,
+   "n": 170,
+   "damage_frac": 0.0452,
+   "turns": 4.57
+  },
+  "3cultists|2": {
+   "encounter": "3cultists",
+   "act": 2,
+   "n": 136,
+   "damage_frac": 0.0389,
+   "turns": 3.96
+  },
+  "3darklings|3": {
+   "encounter": "3darklings",
+   "act": 3,
+   "n": 423,
+   "damage_frac": 0.0481,
+   "turns": 4.7
+  },
+  "3louse|1": {
+   "encounter": "3louse",
+   "act": 1,
+   "n": 136,
+   "damage_frac": 0.0436,
+   "turns": 3.32
+  },
+  "3sentries|1": {
+   "encounter": "3sentries",
+   "act": 1,
+   "n": 360,
+   "damage_frac": 0.1672,
+   "turns": 6.63
+  },
+  "3shapes|3": {
+   "encounter": "3shapes",
+   "act": 3,
+   "n": 279,
+   "damage_frac": 0.0221,
+   "turns": 4.35
+  },
+  "4shapes|3": {
+   "encounter": "4shapes",
+   "act": 3,
+   "n": 161,
+   "damage_frac": 0.0385,
+   "turns": 5.33
+  },
+  "automaton|2": {
+   "encounter": "automaton",
+   "act": 2,
+   "n": 130,
+   "damage_frac": 0.1869,
+   "turns": 8.56
+  },
+  "awakenedone|3": {
+   "encounter": "awakenedone",
+   "act": 3,
+   "n": 277,
+   "damage_frac": 0.1627,
+   "turns": 15.42
+  },
+  "blueslaver|1": {
+   "encounter": "blueslaver",
+   "act": 1,
+   "n": 163,
+   "damage_frac": 0.0319,
+   "turns": 3.5
+  },
+  "bookofstabbing|2": {
+   "encounter": "bookofstabbing",
+   "act": 2,
+   "n": 343,
+   "damage_frac": 0.1165,
+   "turns": 4.57
+  },
+  "centurionandhealer|2": {
+   "encounter": "centurionandhealer",
+   "act": 2,
+   "n": 235,
+   "damage_frac": 0.0396,
+   "turns": 5.3
+  },
+  "champ|2": {
+   "encounter": "champ",
+   "act": 2,
+   "n": 148,
+   "damage_frac": 0.1874,
+   "turns": 10.22
+  },
+  "chosen|2": {
+   "encounter": "chosen",
+   "act": 2,
+   "n": 171,
+   "damage_frac": 0.0293,
+   "turns": 3.9
+  },
+  "chosenandbyrds|2": {
+   "encounter": "chosenandbyrds",
+   "act": 2,
+   "n": 84,
+   "damage_frac": 0.0582,
+   "turns": 4.95
+  },
+  "collector|2": {
+   "encounter": "collector",
+   "act": 2,
+   "n": 152,
+   "damage_frac": 0.1716,
+   "turns": 6.9
+  },
+  "colosseumnobs|2": {
+   "encounter": "colosseumnobs",
+   "act": 2,
+   "n": 23,
+   "damage_frac": 0.0537,
+   "turns": 3.43
+  },
+  "colosseumslavers|2": {
+   "encounter": "colosseumslavers",
+   "act": 2,
+   "n": 23,
+   "damage_frac": 0.0278,
+   "turns": 3.78
+  },
+  "cultist|1": {
+   "encounter": "cultist",
+   "act": 1,
+   "n": 328,
+   "damage_frac": 0.0253,
+   "turns": 3.86
+  },
+  "cultistandchosen|2": {
+   "encounter": "cultistandchosen",
+   "act": 2,
+   "n": 129,
+   "damage_frac": 0.0754,
+   "turns": 4.81
+  },
+  "donuanddeca|3": {
+   "encounter": "donuanddeca",
+   "act": 3,
+   "n": 296,
+   "damage_frac": 0.175,
+   "turns": 8.55
+  },
+  "exordiumthugs|1": {
+   "encounter": "exordiumthugs",
+   "act": 1,
+   "n": 98,
+   "damage_frac": 0.0814,
+   "turns": 4.32
+  },
+  "exordiumwildlife|1": {
+   "encounter": "exordiumwildlife",
+   "act": 1,
+   "n": 129,
+   "damage_frac": 0.0636,
+   "turns": 4.04
+  },
+  "gianthead|3": {
+   "encounter": "gianthead",
+   "act": 3,
+   "n": 362,
+   "damage_frac": 0.0382,
+   "turns": 5.74
+  },
+  "gremlingang|1": {
+   "encounter": "gremlingang",
+   "act": 1,
+   "n": 68,
+   "damage_frac": 0.0721,
+   "turns": 4.59
+  },
+  "gremlinleader|2": {
+   "encounter": "gremlinleader",
+   "act": 2,
+   "n": 354,
+   "damage_frac": 0.0647,
+   "turns": 5.22
+  },
+  "gremlinnob|1": {
+   "encounter": "gremlinnob",
+   "act": 1,
+   "n": 317,
+   "damage_frac": 0.1394,
+   "turns": 3.23
+  },
+  "hexaghost|1": {
+   "encounter": "hexaghost",
+   "act": 1,
+   "n": 139,
+   "damage_frac": 0.1656,
+   "turns": 8.31
+  },
+  "jawworm|1": {
+   "encounter": "jawworm",
+   "act": 1,
+   "n": 325,
+   "damage_frac": 0.0429,
+   "turns": 4.47
+  },
+  "jawwormhorde|3": {
+   "encounter": "jawwormhorde",
+   "act": 3,
+   "n": 171,
+   "damage_frac": 0.0479,
+   "turns": 3.58
+  },
+  "lagavulin|1": {
+   "encounter": "lagavulin",
+   "act": 1,
+   "n": 340,
+   "damage_frac": 0.1571,
+   "turns": 6.12
+  },
+  "largeslime|1": {
+   "encounter": "largeslime",
+   "act": 1,
+   "n": 124,
+   "damage_frac": 0.0553,
+   "turns": 5.11
+  },
+  "looter|1": {
+   "encounter": "looter",
+   "act": 1,
+   "n": 147,
+   "damage_frac": 0.0285,
+   "turns": 3.12
+  },
+  "lotsofslimes|1": {
+   "encounter": "lotsofslimes",
+   "act": 1,
+   "n": 82,
+   "damage_frac": 0.0637,
+   "turns": 4.0
+  },
+  "maskedbandits|2": {
+   "encounter": "maskedbandits",
+   "act": 2,
+   "n": 60,
+   "damage_frac": 0.0684,
+   "turns": 3.27
+  },
+  "maw|3": {
+   "encounter": "maw",
+   "act": 3,
+   "n": 167,
+   "damage_frac": 0.0246,
+   "turns": 5.53
+  },
+  "mindbloombossbattle|3": {
+   "encounter": "mindbloombossbattle",
+   "act": 3,
+   "n": 77,
+   "damage_frac": 0.0064,
+   "turns": 5.18
+  },
+  "nemesis|3": {
+   "encounter": "nemesis",
+   "act": 3,
+   "n": 376,
+   "damage_frac": 0.0612,
+   "turns": 5.36
+  },
+  "orbwalker|3": {
+   "encounter": "orbwalker",
+   "act": 3,
+   "n": 299,
+   "damage_frac": 0.0121,
+   "turns": 2.88
+  },
+  "redslaver|1": {
+   "encounter": "redslaver",
+   "act": 1,
+   "n": 80,
+   "damage_frac": 0.0463,
+   "turns": 3.39
+  },
+  "reptomancer|3": {
+   "encounter": "reptomancer",
+   "act": 3,
+   "n": 400,
+   "damage_frac": 0.0681,
+   "turns": 4.79
+  },
+  "sentryandsphere|2": {
+   "encounter": "sentryandsphere",
+   "act": 2,
+   "n": 93,
+   "damage_frac": 0.0588,
+   "turns": 4.58
+  },
+  "shelledparasiteandfungi|2": {
+   "encounter": "shelledparasiteandfungi",
+   "act": 2,
+   "n": 140,
+   "damage_frac": 0.1066,
+   "turns": 4.39
+  },
+  "shellparasite|2": {
+   "encounter": "shellparasite",
+   "act": 2,
+   "n": 171,
+   "damage_frac": 0.0782,
+   "turns": 4.5
+  },
+  "shieldandspear|4": {
+   "encounter": "shieldandspear",
+   "act": 4,
+   "n": 430,
+   "damage_frac": 0.1084,
+   "turns": 6.11
+  },
+  "slavers|2": {
+   "encounter": "slavers",
+   "act": 2,
+   "n": 370,
+   "damage_frac": 0.1208,
+   "turns": 4.43
+  },
+  "slimeboss|1": {
+   "encounter": "slimeboss",
+   "act": 1,
+   "n": 135,
+   "damage_frac": 0.1851,
+   "turns": 7.43
+  },
+  "smallslimes|1": {
+   "encounter": "smallslimes",
+   "act": 1,
+   "n": 310,
+   "damage_frac": 0.0335,
+   "turns": 3.75
+  },
+  "snakeplant|2": {
+   "encounter": "snakeplant",
+   "act": 2,
+   "n": 238,
+   "damage_frac": 0.0641,
+   "turns": 3.87
+  },
+  "snecko|2": {
+   "encounter": "snecko",
+   "act": 2,
+   "n": 185,
+   "damage_frac": 0.0461,
+   "turns": 4.3
+  },
+  "sphereand2shapes|3": {
+   "encounter": "sphereand2shapes",
+   "act": 3,
+   "n": 151,
+   "damage_frac": 0.0256,
+   "turns": 4.27
+  },
+  "sphericguardian|2": {
+   "encounter": "sphericguardian",
+   "act": 2,
+   "n": 170,
+   "damage_frac": 0.0408,
+   "turns": 3.88
+  },
+  "spiregrowth|3": {
+   "encounter": "spiregrowth",
+   "act": 3,
+   "n": 177,
+   "damage_frac": 0.053,
+   "turns": 4.42
+  },
+  "theguardian|1": {
+   "encounter": "theguardian",
+   "act": 1,
+   "n": 156,
+   "damage_frac": 0.1171,
+   "turns": 10.97
+  },
+  "theheart|4": {
+   "encounter": "theheart",
+   "act": 4,
+   "n": 430,
+   "damage_frac": 0.4368,
+   "turns": 8.99
+  },
+  "themushroomlair|1": {
+   "encounter": "themushroomlair",
+   "act": 1,
+   "n": 17,
+   "damage_frac": 0.0648,
+   "turns": 3.53
+  },
+  "timeeater|3": {
+   "encounter": "timeeater",
+   "act": 3,
+   "n": 287,
+   "damage_frac": 0.2036,
+   "turns": 10.4
+  },
+  "transient|3": {
+   "encounter": "transient",
+   "act": 3,
+   "n": 160,
+   "damage_frac": 0.0488,
+   "turns": 5.74
+  },
+  "writhingmass|3": {
+   "encounter": "writhingmass",
+   "act": 3,
+   "n": 167,
+   "damage_frac": 0.043,
+   "turns": 5.62
+  }
+ },
+ "act": {
+  "1": {
+   "n": 3950,
+   "damage_frac": 0.0806
+  },
+  "2": {
+   "n": 3703,
+   "damage_frac": 0.0844
+  },
+  "3": {
+   "n": 4343,
+   "damage_frac": 0.0712
+  },
+  "4": {
+   "n": 860,
+   "damage_frac": 0.2726
+  }
+ }
+}

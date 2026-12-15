@@ -6,7 +6,7 @@ still optimises a valid distribution over the remaining actions (nothing is over
 
 - campfire: on a REST screen, when hp / max_hp >= ``hp_threshold`` and SMITH is valid, REST is masked.  Other options
   (RECALL, LIFT, TOKE, DIG) stay available.
-- card reward: on a REWARDS screen with exactly three card choices, the human BC CardNet (``runs/human_bc/card.pt``)
+- card reward: on a REWARDS screen with exactly three card choices, the human BC CardNet (``runs/human_bc_final/card.pt``)
   scores the three cards plus skip.  Only its top choice (top two with ``top=2``) stays selectable.  Potions, relics,
   gold and skip are left alone; when BC prefers skip, the three cards are masked.
 

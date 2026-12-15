@@ -4,7 +4,7 @@
 
 Plays random legal actions in 64 A20 Silent runs until a REST or REWARDS screen appears, applies ``ooc.OOC`` and checks
 that REST is masked when SMITH is available at healthy HP and that a card reward is reduced to the BC top choice.
-Needs no model and no training run; uses runs/human_bc/card.pt.
+Needs no model and no training run; uses runs/human_bc_final/card.pt.
 """
 import argparse
 import sys
@@ -29,7 +29,7 @@ REST_ACTION, SMITH_ACTION = ACT_CHOOSE, ACT_CHOOSE + 1
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--steps", type=int, default=2000)
-    ap.add_argument("--bc", default=str(ROOT / "runs" / "human_bc" / "card.pt"))
+    ap.add_argument("--bc", default=str(ROOT / "runs" / "human_bc_final" / "card.pt"))
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     a = ap.parse_args()
 

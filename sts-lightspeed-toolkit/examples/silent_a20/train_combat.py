@@ -1,4 +1,4 @@
-"""PPO on single fights rebuilt from human A20 wins (see human_fights.py).
+"""PPO on single fights rebuilt from post-2020-11-30 human A20 runs (see human_fights.py).
 
     python examples/silent_a20/train_combat.py --steps 5000000 --out runs/silent_a20_combat \
         --load runs/silent_a20_next_3080ti_cards_50m/weights.pt --eval-every 1000000
@@ -230,7 +230,7 @@ def evaluate(agent, env, device, greedy=True, compact=True, max_iters=0, log=pri
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--data", default=str(HERE.parents[2] / "data" / "sts_human" / "fights_a20.jsonl"))
+    ap.add_argument("--data", default=str(HERE.parents[2] / "data" / "sts_human" / "final_2020_11_30" / "fights_silent_a20.jsonl"))
     ap.add_argument("--split-json", default="",
                     help="use splits.train/val/test.runs from this file instead of the seeded 80/10/10 split")
     ap.add_argument("--out", default=str(HERE.parents[1] / "runs" / "silent_a20_combat"))

@@ -195,7 +195,7 @@ def main():
                     help="hybrid: which weights choose in-battle potion actions (default: the combat weights)")
     ap.add_argument("--ooc-hp", type=float, default=None,
                     help="out-of-combat rule: at a campfire with hp/max_hp >= this and SMITH available, mask REST")
-    ap.add_argument("--ooc-bc", default=str(ROOT / "runs" / "human_bc" / "card.pt"),
+    ap.add_argument("--ooc-bc", default=str(ROOT / "runs" / "human_bc_final" / "card.pt"),
                     help="human BC card checkpoint used by --ooc-hp unless --ooc-no-cards")
     ap.add_argument("--ooc-top", type=int, default=1, choices=(1, 2, 3),
                     help="--ooc-hp: keep this many BC top cards on a card-reward screen")

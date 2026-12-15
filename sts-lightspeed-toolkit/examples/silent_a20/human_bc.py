@@ -1,7 +1,7 @@
-"""Behaviour cloning on SlayTheData Silent A20 wins (out-of-combat choices only).
+"""Behaviour cloning on post-2020-11-30 Silent A20 runs (out-of-combat choices only).
 
 The human files have card/relic/route choices and per-floor HP, but no combat actions.  This script trains
-three small supervised policies from those choices:
+three small supervised policies from those choices (new JSONL rows may include losses; ``--all-outcomes``):
 
   card      : score the three offered cards (or skip) from the deck/relics/HP/floor state
   route     : predict the next room type from the state and the last three rooms
@@ -10,7 +10,7 @@ three small supervised policies from those choices:
 The simulator model is not involved here; this is an offline prior for out-of-combat play and for later
 integration into the hybrid agent.
 
-    python examples/silent_a20/human_bc.py --data D:/slaythespire-ai/data/sts_human/A20runs.json
+    python examples/silent_a20/human_bc.py --data D:/slaythespire-ai/data/sts_human/final_2020_11_30/human_runs_silent_a20.jsonl --all-outcomes
 """
 import argparse
 import json
@@ -27,9 +27,10 @@ from torch.utils.data import DataLoader, TensorDataset
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-DEFAULT_DATA = ROOT.parent / "data" / "sts_human" / "A20runs.json"
+DEFAULT_DATA = ROOT.parent / "data" / "sts_human" / "final_2020_11_30" / "human_runs_silent_a20.jsonl"
 ROOM_TYPES = ["M", "?", "R", "E", "BOSS", "$", "T"]
 STARTER = {"Strike_G": 5, "Defend_G": 5, "Survivor": 1, "Neutralize": 1, "AscendersBane": 1}
+SKIP_PICKS = {"", "SKIP", "NONE", None, "Singing Bowl"}
 ACT_BY_FLOOR = ((16, 1), (33, 2), (50, 3), (10 ** 9, 4))
 
 
@@ -48,25 +49,52 @@ def act_of(floor):
     return 4
 
 
-def load_runs(path):
-    x = json.load(open(path, encoding="utf-8"))
-    n = len(x["play_id"])
+def load_runs(path, all_outcomes=False):
+    """Load a cleaned run JSONL (new) or the old columnar export.
+
+    New rows may carry ``_source`` / ``_subset`` from ``tools/import_human_runs.py``.
+    """
+    p = Path(path)
+    records = []
+    if p.suffix.lower() in (".jsonl", ".jsonl.gz"):
+        import gzip
+        opener = gzip.open if p.suffix.lower().endswith(".gz") else open
+        with opener(p, "rt", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line:
+                    records.append(json.loads(line))
+    elif p.is_dir() or p.suffix.lower() == ".run":
+        files = sorted(p.glob("*.run")) if p.is_dir() else [p]
+        for f in files:
+            d = json.load(open(f, encoding="utf-8"))
+            if isinstance(d, dict):
+                records.append(d)
+    else:
+        x = json.load(open(p, encoding="utf-8"))
+        for i in range(len(x["play_id"])):
+            records.append({k: x[k][str(i)] for k in x})
     runs = []
-    for i in range(n):
-        if x["character_chosen"][str(i)] != "THE_SILENT":
+    for r in records:
+        if r.get("character_chosen") != "THE_SILENT" or r.get("ascension_level") != 20:
             continue
-        if not x["victory"][str(i)] or x["ascension_level"][str(i)] != 20:
-            continue
-        # Keep the normal heart wins; a handful of weird endless/modded records are dropped.
-        if x["floor_reached"][str(i)] != 57 or len(x["path_taken"][str(i)]) != 53:
-            continue
-        if len(x["current_hp_per_floor"][str(i)]) != 56:
-            continue
-        runs.append({k: x[k][str(i)] for k in x})
+        if not all_outcomes:
+            # Keep the normal heart wins used by the old teacher.
+            if not r.get("victory") or r.get("floor_reached") != 57:
+                continue
+            if len(r.get("path_taken") or []) != 53 or len(r.get("current_hp_per_floor") or []) != 56:
+                continue
+        runs.append(r)
     return runs
 
 
-def split_runs(runs, seed=0):
+def split_runs(runs, seed=0, test_source=None):
+    if test_source:
+        test = [i for i, r in enumerate(runs) if r.get("_source") == test_source]
+        rest = [i for i in range(len(runs)) if i not in set(test)]
+        random.Random(seed).shuffle(rest)
+        cut = int(len(rest) * 0.9)
+        return rest[:cut], rest[cut:], test
     order = list(range(len(runs)))
     random.Random(seed).shuffle(order)
     n = len(order)
@@ -81,7 +109,7 @@ def vocabularies(runs):
         relics.update(x for x in (r.get("relics") or []) if isinstance(x, str))
         for c in r.get("card_choices") or []:
             cards.update(names(c.get("not_picked")))
-            if c.get("picked") and c["picked"] != "SKIP":
+            if c.get("picked") not in SKIP_PICKS:
                 cards.add(base_card(c["picked"]))
         for z in r.get("relics_obtained") or []:
             if isinstance(z.get("key"), str):
@@ -178,14 +206,16 @@ def card_dataset(runs, indices, card_ids, relic_ids, stats):
                 oi += 1
             relics = relic_set(run, floor, relic_ids)
             dv, rv, nv = state_features(run, floor, deck, relics, card_ids, relic_ids)
-            picked = c.get("picked") or "SKIP"
+            picked = c.get("picked")
+            skipped = picked in SKIP_PICKS
+            picked = "SKIP" if skipped else picked
             offered = [base_card(x) for x in (c.get("not_picked") or [])]
-            if picked != "SKIP" and base_card(picked) not in offered:
+            if not skipped and base_card(picked) not in offered:
                 offered.insert(0, base_card(picked))
             offered = [x for x in offered if x in card_ids][:3]
             if len(offered) < 3:
                 offered += ["<pad>"] * (3 - len(offered))
-            if picked == "SKIP":
+            if skipped:
                 label = 3
             else:
                 p = base_card(picked)
@@ -195,7 +225,7 @@ def card_dataset(runs, indices, card_ids, relic_ids, stats):
                 label = offered.index(p)
             decks.append(dv); rels.append(rv); nums.append(nv)
             opts.append([card_ids[x] for x in offered]); labels.append(label); groups.append(ri)
-            if picked != "SKIP":
+            if not skipped:
                 deck[base_card(picked)] += 1
     if not decks:
         return None
@@ -234,7 +264,7 @@ def route_dataset(runs, indices, card_ids):
             prev = max(1, floor - 1)
             frac, max_hp, gold = hp_gold(run, prev)
             deck_size = len(STARTER) + sum(1 for c in picks if float(c.get("floor", 0) or 0) < floor
-                                           and (c.get("picked") or "SKIP") != "SKIP")
+                                           and c.get("picked") not in SKIP_PICKS)
             relic_count = 1 + sum(1 for z in (run.get("relics_obtained") or [])
                                   if float(z.get("floor", 0) or 0) < floor)
             last = np.zeros((3, len(ROOM_TYPES)), np.float32)
@@ -262,7 +292,7 @@ def campfire_dataset(runs, indices, card_ids):
             floor = float(c.get("floor", 1) or 1)
             frac, max_hp, gold = hp_gold(run, max(1, int(floor) - 1))
             deck_size = len(STARTER) + sum(1 for q in picks if float(q.get("floor", 0) or 0) < floor
-                                           and (q.get("picked") or "SKIP") != "SKIP")
+                                           and q.get("picked") not in SKIP_PICKS)
             relic_count = 1 + sum(1 for z in (run.get("relics_obtained") or [])
                                   if float(z.get("floor", 0) or 0) < floor)
             xs.append([floor / 56.0, act_of(floor) / 4.0, frac, max_hp / 100.0, gold / 300.0,
@@ -307,13 +337,18 @@ def eval_simple(model, ds, device):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data", default=str(DEFAULT_DATA))
-    ap.add_argument("--out", default=str(ROOT / "runs" / "human_bc"))
+    ap.add_argument("--out", default=str(ROOT / "runs" / "human_bc_final"))
     ap.add_argument("--epochs", type=int, default=15)
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    ap.add_argument("--all-outcomes", action="store_true",
+                    help="use every Silent A20 run, not only floor-57 wins")
+    ap.add_argument("--test-source", default=None,
+                    help="hold out one importer source (e.g. mat1g3r) instead of a random 10%% test")
+    ap.add_argument("--seed", type=int, default=0)
     a = ap.parse_args()
-    runs = load_runs(a.data)
-    tr, va, te = split_runs(runs)
+    runs = load_runs(a.data, all_outcomes=a.all_outcomes)
+    tr, va, te = split_runs(runs, seed=a.seed, test_source=a.test_source)
     print(f"runs {len(runs)} train {len(tr)} val {len(va)} test {len(te)}", flush=True)
     card_list, relic_list = vocabularies(runs)
     card_ids = {c: i for i, c in enumerate(card_list)}

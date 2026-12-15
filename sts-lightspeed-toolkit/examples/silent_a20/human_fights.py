@@ -1,18 +1,19 @@
-"""Build combat scenarios from SlayTheData Silent A20 wins.
+"""Build combat scenarios from post-2020-11-30 human Silent A20 runs.
 
 The human records have no combat actions, but they do have, per fight: the encounter, damage, turns and
 the floors where potions were used, plus the final deck/relics and every logged acquisition.  This script
 reconstructs the state *before* each fight (reverse-applying later card events) and writes one JSON line per
 fight for ``train_combat.py``.
 
-    python examples/silent_a20/human_fights.py --data D:/slaythespire-ai/data/sts_human/A20runs.json \
-        --out D:/slaythespire-ai/data/sts_human/fights_a20.jsonl --report
+    python examples/silent_a20/human_fights.py --data D:/slaythespire-ai/data/sts_human/final_2020_11_30/human_runs_silent_a20.jsonl \
+        --out D:/slaythespire-ai/data/sts_human/final_2020_11_30/fights_silent_a20.jsonl --all-outcomes --report
 
 Reconstruction is deliberately conservative: a fight is skipped when a later event/transform/boss relic makes
 the pre-fight deck ambiguous, when a card/relic/potion name has no simulator id, or when the record is an event
 fight.  ``--report`` prints how many fights survive and why the rest were dropped.
 """
 import argparse
+import gzip
 import json
 import re
 import sys
@@ -28,6 +29,8 @@ RELIC_NAMES, POTION_NAMES = native.RELIC_NAMES, native.POTION_NAMES
 ENCOUNTER_NAMES = native.ENCOUNTER_NAMES
 ROOM = {name: i for i, name in enumerate(native.ROOM_NAMES)}
 SILENT_START = {"Ring of the Snake"}
+# A card reward skipped while holding Singing Bowl is logged as the relic name, not "SKIP".
+SKIP_PICKS = {"", "SKIP", "NONE", None, "Singing Bowl"}
 
 
 def norm(s):
@@ -47,6 +50,8 @@ def card_table():
     return tab
 
 
+MAX_RELICS = 40
+
 CARD = card_table()
 RELIC = {norm(n): i for i, n in enumerate(RELIC_NAMES)}
 POTION = {norm(n): i for i, n in enumerate(POTION_NAMES)}
@@ -55,6 +60,9 @@ RELIC_ALIASES = {
     "Toxic Egg 2": "Toxic Egg", "Frozen Egg 2": "Frozen Egg", "Molten Egg 2": "Molten Egg",
     "Boot": "The Boot", "WingedGreaves": "Wing Boots", "Sling": "Sling Of Courage",
     "CultistMask": "Cultist Headpiece", "GremlinMask": "Gremlin Visage", "NlothsMask": "Nloths Gift",
+    # The game's run-history uses internal IDs for these three; the simulator table uses display names.
+    "Yang": "Duality", "Cables": "Goldplated Cables", "Paper Frog": "Paper Phrog",
+    "GoldPlatedCables": "Goldplated Cables", "PaperPhrog": "Paper Phrog",
 }
 for a, b in RELIC_ALIASES.items():
     RELIC[norm(a)] = RELIC[norm(b)]
@@ -98,7 +106,32 @@ def bot_of(name):
 
 
 def load_runs(path):
-    x = json.load(open(path, encoding="utf-8"))
+    """Load old columnar exports and the newer per-run JSON/JSONL files.
+
+    Old ``A20runs.json`` is filtered to the Silent A20 heart wins used by the original pipeline.
+    New files (``*.run``, ``*.jsonl`` or a directory of them) are returned as-is; the caller decides
+    whether to keep losses and other ascensions.
+    """
+    p = Path(path)
+    if p.suffix.lower() in (".jsonl", ".jsonl.gz"):
+        runs = []
+        opener = gzip.open if p.suffix.lower().endswith(".gz") else open
+        with opener(p, "rt", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line:
+                    runs.append(json.loads(line))
+        return runs
+    if p.is_dir() or p.suffix.lower() == ".run":
+        files = sorted(p.glob("*.run")) if p.is_dir() else [p]
+        runs = []
+        for f in files:
+            with open(f, encoding="utf-8") as fh:
+                d = json.load(fh)
+            if isinstance(d, dict):
+                runs.append(d)
+        return runs
+    x = json.load(open(p, encoding="utf-8"))
     runs = []
     for i in range(len(x["play_id"])):
         if x["character_chosen"][str(i)] != "THE_SILENT" or not x["victory"][str(i)]:
@@ -158,7 +191,7 @@ def deck_at(run, floor):
 
     # events after the fight; reverse them from the final deck
     for c in run.get("card_choices") or []:
-        if float(c.get("floor", 0) or 0) > floor and (c.get("picked") or "SKIP") != "SKIP":
+        if float(c.get("floor", 0) or 0) > floor and c.get("picked") not in SKIP_PICKS:
             cid, up = card_of(c["picked"])
             if cid is None or not remove_one(deck, cid, up):
                 return None
@@ -296,7 +329,8 @@ def fights(run, run_index, dropped):
             dropped["deck_ambiguous"] += 1
             continue
         relics = relics_at(run, floor)
-        if relics is None or any(r <= 0 for r in relics) or len(relics) > 30:
+        # Relic id 0 is Akabeko, a valid relic.  The simulator's Env.h allows 40 relics.
+        if relics is None or any(r < 0 for r in relics) or len(relics) > MAX_RELICS:
             dropped["relic_name"] += 1
             continue
         if not 10 <= len(deck) <= 80:
@@ -320,25 +354,37 @@ def fights(run, run_index, dropped):
         hp_after = int(hp[floor - 1]) if floor - 1 < len(hp) else 0
         pcount = sum(1 for x in run.get("potions_floor_usage") or [] if int(x) == floor)
         out.append({
-            "run": run_index, "run_seed": int(run.get("seed_played") or 0) & ((1 << 64) - 1),
+            "run": int(run.get("_run_index", run_index)),
+            "run_seed": int(run.get("seed_played") or 0) & ((1 << 64) - 1),
             "seed": (int(run.get("seed_played") or 0) ^ (floor * 0x9E3779B97F4A7C15)) & ((1 << 64) - 1),
             "floor": floor, "act": act, "room": room, "encounter": enc,
             "hp": hp_before, "max_hp": max_hp, "gold": before_gold, "character": "SILENT",
             "deck": [[c, u] for c, u in deck], "relics": [[r, 0] for r in relics], "potions": potions,
             "human_damage": float(d.get("damage", 0)), "human_hp_loss": max(0, hp_before - hp_after),
             "human_turns": float(d.get("turns", 0)), "human_potions": pcount,
+            "source": "human", "human_source": run.get("_source", ""),
         })
     return out
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--data", default=str(HERE.parents[2] / "data" / "sts_human" / "A20runs.json"))
-    ap.add_argument("--out", default=str(HERE.parents[2] / "data" / "sts_human" / "fights_a20.jsonl"))
+    ap.add_argument("--data", default=str(HERE.parents[2] / "data" / "sts_human" / "final_2020_11_30" / "human_runs_silent_a20.jsonl"))
+    ap.add_argument("--out", default=str(HERE.parents[2] / "data" / "sts_human" / "final_2020_11_30" / "fights_silent_a20.jsonl"))
     ap.add_argument("--max-runs", type=int, default=0)
+    ap.add_argument("--all-outcomes", action="store_true",
+                    help="keep losses and non-heart runs (new .run files only)")
+    ap.add_argument("--all-ascensions", action="store_true",
+                    help="do not require ascension 20 (new .run files only)")
     ap.add_argument("--report", action="store_true")
     a = ap.parse_args()
     runs = load_runs(a.data)
+    if not a.all_outcomes:
+        runs = [r for r in runs if r.get("character_chosen") == "THE_SILENT" and r.get("victory")]
+    if not a.all_ascensions:
+        runs = [r for r in runs if r.get("ascension_level") == 20]
+    if not a.all_outcomes:
+        runs = [r for r in runs if r.get("floor_reached") == 57]
     if a.max_runs:
         runs = runs[:a.max_runs]
     dropped = Counter()

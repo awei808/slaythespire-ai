@@ -3,10 +3,10 @@
 The input files are single-fight scenario JSONL (`ai_fights.py` / `human_fights.py`).  Output rows keep every
 field of the source row; only `run` is rewritten for human rows (offset by HUMAN_RUN_OFFSET) so that the AI and
 human run ids can never collide, and `source` is set to `ai` / `human`.  `run_seed` is the original full-run
-seed (AI episodes.jsonl `seed`, human A20runs.json `seed_played` masked to unsigned 64-bit like `native.Env.reset`
+seed (AI episodes.jsonl `seed`, human runs `seed_played` masked to unsigned 64-bit like `native.Env.reset`
 seeds) and is copied through untouched, both into the mixed JSONL and into the per-split `run_seeds` lists.
 
-The human file is the scarce source (about 13k fights from 1,346 runs), so it is kept whole and the AI file is
+The human file is the scarce source (about 7.7k fights from 830 runs), so it is kept whole and the AI file is
 subsampled down until humans are `--human-frac` of the fights (default 20%).  Nothing is duplicated: if the
 human file is larger than the requested share, the human side is subsampled instead.  All sampling and the
 run-level 80/10/10 split are seeded, and rows are written in a stable order, so re-running with the same
@@ -20,9 +20,9 @@ same seed in train and test.  ``--group-by-seed`` splits whole seed groups inste
 the default stays run-level as specified.
 
     python tools/mix_combat_data.py --ai ../data/sts_human/ai_fights_cards_46m_full.jsonl \
-        --human ../data/sts_human/fights_a20.jsonl \
-        --out ../data/sts_human/combat_cards_46m_mix.jsonl \
-        --split-json ../data/sts_human/combat_cards_46m_split.json
+        --human ../data/sts_human/final_2020_11_30/fights_silent_a20.jsonl \
+        --out ../data/sts_human/final_2020_11_30/combat_mix.jsonl \
+        --split-json ../data/sts_human/final_2020_11_30/combat_mix_split.json
 """
 import argparse
 import json

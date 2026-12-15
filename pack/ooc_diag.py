@@ -10,7 +10,7 @@ import json
 import re
 from pathlib import Path
 
-HUMAN = Path("data/sts_human/A20runs.json")
+HUMAN = Path("data/sts_human/final_2020_11_30/human_runs_silent_a20.jsonl")
 MODEL = Path("pack/hp10_51m_episodes.jsonl")
 ACT_LAST = (16, 33, 50, 10 ** 9)
 ROOMS_H = ("M", "E", "R", "$", "?", "T")
@@ -36,19 +36,20 @@ def canon(name):
 
 
 def load_human():
-    x = json.load(open(HUMAN, encoding="utf-8"))
+    if HUMAN.suffix.lower() == ".jsonl":
+        records = [json.loads(line) for line in open(HUMAN, encoding="utf-8") if line.strip()]
+    else:
+        x = json.load(open(HUMAN, encoding="utf-8"))
+        records = [{k: x[k][str(i)] for k in x} for i in range(len(x["play_id"]))]
     runs = []
-    for i in range(len(x["play_id"])):
-        i = str(i)
-        if x["character_chosen"][i] != "THE_SILENT":
+    for r in records:
+        if r.get("character_chosen") != "THE_SILENT" or r.get("ascension_level") != 20:
             continue
-        if not x["victory"][i] or x["ascension_level"][i] != 20:
+        if not r.get("victory") or r.get("floor_reached") != 57:
             continue
-        if x["floor_reached"][i] != 57 or len(x["path_taken"][i]) != 53:
+        if len(r.get("path_taken") or []) != 53 or len(r.get("current_hp_per_floor") or []) != 56:
             continue
-        if len(x["current_hp_per_floor"][i]) != 56:
-            continue
-        runs.append({k: x[k][i] for k in x})
+        runs.append(r)
     return runs
 
 
@@ -81,7 +82,7 @@ def stats(runs, is_human):
             choices = r.get("card_choices") or []
             for c in choices:
                 picked = c.get("picked")
-                if picked == "SKIP":
+                if picked in ("SKIP", "Singing Bowl"):
                     picked = None
                 cards = [base(x) for x in (c.get("not_picked") or []) if x]
                 if picked:

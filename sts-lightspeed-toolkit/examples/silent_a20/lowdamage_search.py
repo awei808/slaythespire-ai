@@ -58,7 +58,7 @@ def rollout(env, agent, device, turns, max_steps=60):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--weights", required=True)
-    ap.add_argument("--data", default=str(ROOT.parent / "data" / "sts_human" / "fights_a20.jsonl"))
+    ap.add_argument("--data", default=str(ROOT.parent / "data" / "sts_human" / "final_2020_11_30" / "fights_silent_a20.jsonl"))
     ap.add_argument("--scenarios", type=int, default=20)
     ap.add_argument("--max-hp-loss", type=float, default=5.0)
     ap.add_argument("--max-act", type=int, default=0, help="only scenes in acts <= this (0 = all)")

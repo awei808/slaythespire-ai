@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bindings"))
 from sts_rl import native  # noqa: E402
 
-DEFAULT = ROOT.parent / "data" / "sts_human" / "fights_a20.jsonl"
+DEFAULT = ROOT.parent / "data" / "sts_human" / "final_2020_11_30" / "fights_silent_a20.jsonl"
 
 
 def main():

@@ -8,7 +8,7 @@ Output (same layout as the DISCARD/RETAIN select datasets):
     select_states.npz   obs [n, OBS_SIZE] float32, mask [n, N_ACTIONS] bool
     labels.jsonl        {"task": "card", "best": [slot], "probs": [...], "slots": [...], ...}
 
-The label is the human BC ``runs/human_bc/card.pt`` top-1 over the 3 offered cards + skip.  ``probs`` is the
+The label is the human BC ``runs/human_bc_final/card.pt`` top-1 over the 3 offered cards + skip.  ``probs`` is the
 teacher distribution over ``slots`` (soft targets are kept for a later soft-CE/KL variant).  Screens with fewer or
 more than three card choices, or cards missing from the human vocabulary, are skipped.
 """
@@ -145,7 +145,7 @@ def main():
     ap.add_argument("--seed-file", default=None)
     ap.add_argument("--seeds", type=int, default=2000, help="number of seeds (from the file, or 0..n-1)")
     ap.add_argument("--out", required=True)
-    ap.add_argument("--card-bc", default=str(ROOT / "runs" / "human_bc" / "card.pt"))
+    ap.add_argument("--card-bc", default=str(ROOT / "runs" / "human_bc_final" / "card.pt"))
     ap.add_argument("--n-envs", type=int, default=256)
     ap.add_argument("--max-steps", type=int, default=5000)
     ap.add_argument("--max-screens", type=int, default=0, help="stop after this many screens (0 = no cap)")

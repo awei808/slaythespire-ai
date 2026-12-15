@@ -270,15 +270,15 @@ def main():
                     "keep only the human BC top card(s) on a card reward")
     ap.add_argument("--ooc-hp", type=float, default=0.5, help="campfire: mask REST when hp/max_hp >= this and SMITH is valid")
     ap.add_argument("--ooc-top", type=int, default=1, choices=(1, 2, 3), help="card reward: keep this many BC top cards")
-    ap.add_argument("--ooc-bc", default=str(HERE.parents[1] / "runs" / "human_bc" / "card.pt"),
+    ap.add_argument("--ooc-bc", default=str(HERE.parents[1] / "runs" / "human_bc_final" / "card.pt"),
                     help="human BC card checkpoint used by --ooc")
     ap.add_argument("--ooc-no-cards", action="store_true", help="--ooc: campfire rule only, no BC card prior")
     ap.add_argument("--bc-prior", type=float, default=0.0,
                     help="soft human-BC prior weight on out-of-combat choices (card rewards, campfires): beta * log "
                          "p_human is added to the policy logits. 0 = off; a small value (0.05-0.2) is a prior, not a mask")
-    ap.add_argument("--bc-card", default=str(HERE.parents[1] / "runs" / "human_bc" / "card.pt"),
+    ap.add_argument("--bc-card", default=str(HERE.parents[1] / "runs" / "human_bc_final" / "card.pt"),
                     help="human BC card checkpoint for --bc-prior")
-    ap.add_argument("--bc-campfire", default=str(HERE.parents[1] / "runs" / "human_bc" / "campfire.pt"),
+    ap.add_argument("--bc-campfire", default=str(HERE.parents[1] / "runs" / "human_bc_final" / "campfire.pt"),
                     help="human BC campfire checkpoint for --bc-prior")
     ap.add_argument("--w-every", type=int, default=0,
                     help="iterations between auxiliary macro-W updates (0 = off). W predicts the final floor from "

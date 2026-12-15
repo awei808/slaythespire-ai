@@ -1,0 +1,70 @@
+{
+ "source": "Baalorlord profiles 0/1/2 + MaT1g3R/Slay-the-Spire-data",
+ "min_build": "2020-11-30",
+ "allow_beta": false,
+ "seen_runs": 4681,
+ "unique_play_ids": 4497,
+ "duplicates": 184,
+ "dropped": {
+  "special": 178,
+  "deck_size": 15,
+  "beta": 120,
+  "pre_build": 468,
+  "nonvanilla": 111,
+  "unknown_card": 18,
+  "unknown_encounter": 6,
+  "unknown_relic": 3
+ },
+ "kept": 3578,
+ "by_source": {
+  "baalorlord": 3013,
+  "mat1g3r": 565
+ },
+ "by_character": {
+  "THE_SILENT": 928,
+  "WATCHER": 660,
+  "IRONCLAD": 1015,
+  "DEFECT": 975
+ },
+ "by_ascension": {
+  "0": 46,
+  "1": 40,
+  "2": 26,
+  "3": 26,
+  "4": 23,
+  "5": 28,
+  "6": 22,
+  "7": 22,
+  "8": 20,
+  "9": 17,
+  "10": 22,
+  "11": 16,
+  "12": 16,
+  "13": 14,
+  "14": 12,
+  "15": 11,
+  "16": 8,
+  "17": 7,
+  "18": 6,
+  "19": 6,
+  "20": 3190
+ },
+ "victories": 2104,
+ "silent": 928,
+ "silent_wins": 508,
+ "silent_a20": 830,
+ "silent_a20_wins": 430,
+ "silent_a20_heart_wins": 430,
+ "date_min": 1606839211,
+ "date_max": 1772661821,
+ "outputs": {
+  "human_runs.jsonl": {
+   "rows": 3578,
+   "sha256": "4773b1e461c20ac2d2a3dac005ae3a15863c575b95f26472eb2c93742e61ed19"
+  },
+  "human_runs_silent_a20.jsonl": {
+   "rows": 830,
+   "sha256": "8917bd8ef2ed4eb05b9e4538aef78a6d0bd81a5b5fde602844e1112326dc9332"
+  }
+ }
+}

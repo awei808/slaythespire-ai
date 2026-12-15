@@ -35,7 +35,7 @@ def main():
     ap.add_argument("--ooc", action="store_true", help="use the out-of-combat rules the run was trained with")
     ap.add_argument("--ooc-hp", type=float, default=0.5, help="campfire: mask REST when hp/max_hp >= this")
     ap.add_argument("--ooc-top", type=int, default=1, choices=(1, 2, 3), help="card reward: keep this many BC top cards")
-    ap.add_argument("--ooc-bc", default=str(HERE.parents[1] / "runs" / "human_bc" / "card.pt"))
+    ap.add_argument("--ooc-bc", default=str(HERE.parents[1] / "runs" / "human_bc_final" / "card.pt"))
     ap.add_argument("--ooc-no-cards", action="store_true", help="--ooc: campfire rule only, no BC card prior")
     a = ap.parse_args()
 
