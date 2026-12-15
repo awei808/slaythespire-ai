@@ -44,9 +44,10 @@ def target_card(row):
     deck = row.get("deck") or []
     counts = Counter(int(x[0]) for x in deck if isinstance(x, (list, tuple)) and len(x) >= 2)
     for cid, n in counts.items():
-        if n < 2 or not (1 <= cid <= len(native.CARD_NAMES)):
+        # Scenario decks carry raw enum ids (CARD_NAMES[raw]); observation ids would be raw + 1.
+        if n < 2 or not (0 < cid < len(native.CARD_NAMES)):
             continue
-        name = native.CARD_NAMES[cid - 1]
+        name = native.CARD_NAMES[cid]
         if name not in STARTER:
             return cid, name
     return None, None
@@ -89,8 +90,11 @@ def main():
     tr, _, te = split_runs(rows)
     train_runs = {int(r.get("run", -1)) for r in tr}
     use = te if a.split == "test" else rows
-    strike_id = native.CARD_NAMES.index("Strike") + 1 if "Strike" in native.CARD_NAMES else next(
-        i + 1 for i, n in enumerate(native.CARD_NAMES) if n.startswith("Strike"))
+    # Blank with Silent Strike_G, not the first generic Strike entry (Strike_B).
+    strike_id = next((i for i, name in enumerate(native.CARD_NAMES) if name == "Strike_G"),
+                     next((i for i, name in enumerate(native.CARD_NAMES) if name == "Strike"), None))
+    if strike_id is None:
+        raise SystemExit("no Strike card in native.CARD_NAMES")
     test = []
     ctrl = []
     cards = []

@@ -27,6 +27,7 @@ from sts_rl import N_ACTIONS, native
 from sts_rl.obs import N
 
 from human_bc import CardNet
+from human_fights import RELIC_ALIASES as _RELIC_INTERNAL_ALIASES
 
 ACT_CHOOSE = 81
 L = native.OBS_LAYOUT
@@ -50,7 +51,14 @@ def _base(s):
     return re.sub(r"\+\d*$", "", str(s or ""))
 
 
-def _index(vocab, names, ids):
+# Run-history files use internal relic ids while observations use display names.  The teacher
+# vocabulary is built from run-history names, so map each native display name to its internal alias.
+_RELIC_DISPLAY_ALIASES = {}
+for _internal, _display in _RELIC_INTERNAL_ALIASES.items():
+    _RELIC_DISPLAY_ALIASES.setdefault(_norm(_display), []).append(_norm(_internal))
+
+
+def _index(vocab, names, ids, aliases=None):
     """Human vocab index for every native id: -1 when the name is not in the human vocabulary."""
     key = {}
     for i, name in enumerate(vocab):
@@ -60,6 +68,11 @@ def _index(vocab, names, ids):
         k = key.get(_norm(_base(name)))
         if k is None:
             k = key.get(_norm(_base(ident)))
+        if k is None and aliases:
+            for alt in aliases.get(_norm(_base(name)), ()):
+                k = key.get(alt)
+                if k is not None:
+                    break
         if k is not None:
             out[j] = k
     return out
@@ -78,7 +91,8 @@ class CardPrior:
         self.model.load_state_dict(ck["state"])
         self.model.eval()
         self.card_index = _index(self.cards, native.CARD_NAMES, native.CARD_IDS)
-        self.relic_index = _index(self.relics, native.RELIC_NAMES, native.RELIC_NAMES)
+        self.relic_index = _index(self.relics, native.RELIC_NAMES, native.RELIC_NAMES,
+                                   aliases=_RELIC_DISPLAY_ALIASES)
 
     def _features(self, obs):
         """obs: a batch [n, OBS_SIZE] (numpy).  Uses its reward-screen rows and returns their indices in that batch,

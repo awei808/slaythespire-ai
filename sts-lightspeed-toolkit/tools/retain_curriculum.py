@@ -35,7 +35,7 @@ RELIC = {n: i for i, n in enumerate(native.RELIC_NAMES)}
 ENC = {n: i for i, n in enumerate(native.ENCOUNTER_NAMES)}
 ROOM = {"MONSTER": 4, "ELITE": 3, "BOSS": 6}
 
-STRIKE, DEFEND = CARD["Strike"], CARD["Defend"]
+STRIKE, DEFEND = native.CARD_IDS.index("Strike_G"), native.CARD_IDS.index("Defend_G")
 SURVIVOR, NEUTRALIZE = CARD["Survivor"], CARD["Neutralize"]
 WLP = CARD["Well-Laid Plans"]
 

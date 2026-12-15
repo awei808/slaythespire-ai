@@ -17,7 +17,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parents[1] / "bindings"))
-from human_fights import CARD, ENCOUNTER, ROOM, card_of, load_runs, norm, relic_of  # noqa: E402
+from human_fights import CARD, ENCOUNTER, MAX_RELICS, ROOM, card_of, load_runs, norm, relic_of  # noqa: E402
 from sts_rl import native  # noqa: E402
 
 
@@ -146,7 +146,8 @@ def main():
                 dropped["deck"] += 1
                 continue
             relics = relics_at(ep, floor)
-            if relics is None or any(r <= 0 for r in relics) or len(relics) > 30:
+            # Relic id 0 is Akabeko, a valid relic; Env.h allows 40 relics.
+            if relics is None or any(r < 0 for r in relics) or len(relics) > MAX_RELICS:
                 dropped["relic"] += 1
                 continue
             hp, mh = int(f.get("hp_before", 0)), int(f.get("max_hp", 0))

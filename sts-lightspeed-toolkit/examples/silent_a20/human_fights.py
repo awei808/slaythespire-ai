@@ -59,7 +59,8 @@ RELIC_ALIASES = {
     "NeowsBlessing": "Neows Lament", "Snake Skull": "Snecko Skull", "Paper Crane": "Paper Krane",
     "Toxic Egg 2": "Toxic Egg", "Frozen Egg 2": "Frozen Egg", "Molten Egg 2": "Molten Egg",
     "Boot": "The Boot", "WingedGreaves": "Wing Boots", "Sling": "Sling Of Courage",
-    "CultistMask": "Cultist Headpiece", "GremlinMask": "Gremlin Visage", "NlothsMask": "Nloths Gift",
+    "CultistMask": "Cultist Headpiece", "GremlinMask": "Gremlin Visage",
+    "NlothsMask": "Nloths Hungry Face",
     # The game's run-history uses internal IDs for these three; the simulator table uses display names.
     "Yang": "Duality", "Cables": "Goldplated Cables", "Paper Frog": "Paper Phrog",
     "GoldPlatedCables": "Goldplated Cables", "PaperPhrog": "Paper Phrog",

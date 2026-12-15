@@ -15,8 +15,9 @@ N = 16
 PL_OFF = native.OBS_LAYOUT["player"][0]
 MO_OFF, MO_ROWS, MO_W = native.OBS_LAYOUT["monsters"]
 HA_OFF, HA_ROWS, HA_W = native.OBS_LAYOUT["hand"]
-STRIKE = native.CARD_NAMES.index("Strike")
-DEFEND = native.CARD_NAMES.index("Defend")
+# Silent basic cards use the *_G raw variants; "Strike"/"Defend" also name the other colors' basics.
+STRIKE = native.CARD_IDS.index("Strike_G")
+DEFEND = native.CARD_IDS.index("Defend_G")
 FOOTWORK = native.CARD_NAMES.index("Footwork")
 ACROBATICS = native.CARD_NAMES.index("Acrobatics")
 DEBUFF = {k: native.MONSTER_BASE + list(native.MONSTER_STATUS_NAMES).index(k)
@@ -25,7 +26,7 @@ DEBUFF = {k: native.MONSTER_BASE + list(native.MONSTER_STATUS_NAMES).index(k)
 
 def combat_obs(hp=50, block=0, energy=3, turn=1, dmg=0, hits=0, card=STRIKE, up=0):
     """One full observation in battle: monster 0 has ``hp``, the player is on ``turn`` with ``block``/``energy``,
-    hand slot 0 holds ``card``; dmg/hits are the monster's visible attack intent."""
+    hand slot 0 holds ``card`` (a raw id; observations store raw + 1); dmg/hits are the monster's visible attack intent."""
     o = np.zeros((1, native.OBS_SIZE), np.float32)
     o[0, 7] = 1
     o[0, MO_OFF] = 1
@@ -39,7 +40,7 @@ def combat_obs(hp=50, block=0, energy=3, turn=1, dmg=0, hits=0, card=STRIKE, up=
     o[0, PL_OFF + 4] = turn
     o[0, PL_OFF + 5] = 5
     o[0, PL_OFF + 6] = 10
-    o[0, HA_OFF] = card
+    o[0, HA_OFF] = card + 1
     o[0, HA_OFF + 1] = up
     return o
 

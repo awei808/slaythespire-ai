@@ -30,7 +30,8 @@ DRAW_OFF, DRAW_ROWS, DRAW_W = L["draw"]
 G_OFF = L["global"][0]
 SCREEN = 6
 ENCOUNTER = {name: i for i, name in enumerate(native.ENCOUNTER_NAMES)}
-STRIKE, DEFEND = native.CARD_NAMES.index("Strike"), native.CARD_NAMES.index("Defend")
+# Silent basics are the *_G raw variants; "Strike"/"Defend" appear four times (one per color).
+STRIKE, DEFEND = native.CARD_IDS.index("Strike_G"), native.CARD_IDS.index("Defend_G")
 BLUDGEON = native.CARD_NAMES.index("Bludgeon")
 INTENTS = {name: i for i, name in enumerate(native.INTENT_NAMES)}
 MONSTERS = {name: i for i, name in enumerate(native.MONSTER_NAMES)}

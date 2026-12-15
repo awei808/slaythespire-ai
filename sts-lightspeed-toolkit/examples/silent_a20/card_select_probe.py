@@ -43,12 +43,14 @@ def make_scenario(seed, deck, encounter="Cultist", hp=70, max_hp=70, relics=("Ri
 
 
 def starter():
-    return [[CARD["Strike"], 0]] * 5 + [[CARD["Defend"], 0]] * 5 + \
+    strike, defend = native.CARD_IDS.index("Strike_G"), native.CARD_IDS.index("Defend_G")
+    return [[strike, 0]] * 5 + [[defend, 0]] * 5 + \
            [[CARD["Neutralize"], 0], [CARD["Survivor"], 0], [CARD["Ascender's Bane"], 0]]
 
 
 def wlp_deck():
-    return [[CARD["Well-Laid Plans"], 0]] + [[CARD["Defend"], 0]] * 2 + [[CARD["Strike"], 0]] * 2
+    strike, defend = native.CARD_IDS.index("Strike_G"), native.CARD_IDS.index("Defend_G")
+    return [[CARD["Well-Laid Plans"], 0]] + [[defend, 0]] * 2 + [[strike, 0]] * 2
 
 
 def policy_action(agent, env, force_card=None, played=set()):

@@ -236,7 +236,8 @@ class CombatShaping:
         row = np.where(play, actions // 5, 0)
         idx = np.arange(len(actions))
         off = _HA_OFF + row * _HA_W
-        card = np.clip(obs[idx, off].astype(np.int64), 0, _CARD_FACTS.shape[1] - 1)
+        # Observation card ids are raw enum ids + 1; CARD_FACTS is indexed by the raw id.
+        card = np.clip(obs[idx, off].astype(np.int64) - 1, 0, _CARD_FACTS.shape[1] - 1)
         up = np.clip(obs[idx, off + 1].astype(np.int64), 0, 1)
         power = play & (_CARD_FACTS[up, card, _POWER_FACT] > 0)
         potion = battle & (actions >= 50) & (actions < 75)

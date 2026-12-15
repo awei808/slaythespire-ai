@@ -26,7 +26,10 @@ RELIC = {n: i for i, n in enumerate(native.RELIC_NAMES)}
 ENC = {n: i for i, n in enumerate(native.ENCOUNTER_NAMES)}
 ROOM = {"MONSTER": 4, "ELITE": 3, "BOSS": 6}
 
-STRIKE, DEFEND = CARD["Strike"], CARD["Defend"]
+# Basic cards are shared display names across four colors.  A Silent scenario must use the Silent
+# raw variants, not whichever Strike/Defend happens to be first in CARD_NAMES (Strike_B/Defend_B).
+STRIKE = native.CARD_IDS.index("Strike_G")
+DEFEND = native.CARD_IDS.index("Defend_G")
 SURVIVOR, NEUTRALIZE = CARD["Survivor"], CARD["Neutralize"]
 
 
