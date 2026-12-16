@@ -10,6 +10,7 @@ average hp fraction for the same encounter and act.  It needs no human deck reco
 """
 import argparse
 import json
+import re
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -17,8 +18,17 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parents[1] / "bindings"))
-from human_fights import CARD, ENCOUNTER, MAX_RELICS, ROOM, card_of, load_runs, norm, relic_of  # noqa: E402
+from human_fights import CARD, ENCOUNTER, MAX_RELICS, ROOM, card_of as _human_card_of, load_runs, norm, relic_of  # noqa: E402
 from sts_rl import native  # noqa: E402
+
+
+def card_of(name):
+    """Resolve AI episode card names; display-name Strike/Defend are Silent's *_G variants."""
+    raw = str(name or "")
+    base = re.sub(r"\+\d*$", "", raw)
+    if base in ("Strike", "Defend"):
+        return CARD.get(norm(base + "_G")), int(bool(re.search(r"\+\d*$", raw)))
+    return _human_card_of(name)
 
 
 def human_reference(path):

@@ -36,6 +36,8 @@ import numpy as np
 import torch
 
 HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+LOCKED_FULL_CONFIG = HERE / "config_v21_full.json"
 sys.path.insert(0, str(HERE))
 from sts_rl import RewardConfig, RunArchive, RunStats, StsVecEnv  # noqa: E402
 
@@ -210,8 +212,9 @@ def load_select(path):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", default="runs/silent_a20_tree")
-    ap.add_argument("--config", default=None, help="a variant of config.json (reward weights, model, training); "
-                    "for an A/B against the default config")
+    ap.add_argument("--config", default=None,
+                    help="locked training config (default examples/silent_a20/config_v21_full.json); "
+                         "pass '' for the legacy config.json; use another path only for explicit A/B variants")
     ap.add_argument("--ascension", type=int, default=None,
                     help="override config.json's ascension (0-20). --resume without it keeps the run's saved ascension")
     ap.add_argument("--eval-ascensions", default=None,
@@ -328,7 +331,16 @@ def main():
             torch.cuda.set_per_process_memory_fraction(a.mem_cap, torch.cuda.current_device())
         except (AttributeError, RuntimeError) as e:   # a build without it (some ROCm builds): run without the cap
             print(f"no per-process memory cap on this build ({e}); continuing without it", flush=True)
-    cfg = json.loads((Path(a.config) if a.config else HERE / "config.json").read_text(encoding="utf-8"))
+    if a.config is None:
+        cfg_path = LOCKED_FULL_CONFIG if LOCKED_FULL_CONFIG.is_file() else HERE / "config.json"
+    elif a.config == "":
+        cfg_path = HERE / "config.json"
+    else:
+        cfg_path = Path(a.config)
+    if not cfg_path.is_file():
+        ap.error(f"--config: no such file: {cfg_path}")
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    cfg_meta = {"path": str(cfg_path.resolve()), "sha256": hashlib.sha256(cfg_path.read_bytes()).hexdigest()}
     tr = dict(cfg["training"])
     for key in ("n_envs", "rollout", "epochs", "minibatch", "lr", "gamma", "lam", "clip", "ent", "vf"):
         if getattr(a, key) is not None:
@@ -340,6 +352,17 @@ def main():
         a.steps = min(a.steps, 256 * 8 * 12)
     if a.no_start_share:
         tr.update(start_share=0.0, start_max=0, thin_share=0.0)
+    # A resumed run is locked to the model/training/reward config it was started with. Refuse silent config drift
+    # (e.g. edited r_human_hp_by_floor or reward keys) instead of mixing old logp/reward definitions.
+    if a.resume and (Path(a.out) / "train_config.json").is_file():
+        saved_tcfg = json.loads((Path(a.out) / "train_config.json").read_text(encoding="utf-8"))
+        changed = [k for k in sorted(set(saved_tcfg.get("model", {})) | set(cfg["model"]))
+                   if saved_tcfg.get("model", {}).get(k) != cfg["model"].get(k)]
+        changed += [k for k in sorted(set(saved_tcfg.get("training", {})) | set(tr))
+                    if saved_tcfg.get("training", {}).get(k) != tr.get(k)]
+        if changed:
+            ap.error("--resume: config drift vs " + str(Path(a.out) / "train_config.json")
+                     + f" in {changed}; use the original --config or start a new --out")
     # --resume keeps the easing it was trained with unless the CLI/config says otherwise. Read it before modifier_on;
     # the agent/optimizer checkpoint is loaded further down.
     resumed_modifier = None
@@ -436,7 +459,8 @@ def main():
     elif a.resume and resumed_seed_state is not None:
         ap.error("this run was trained with --seed-file; pass the same --seed-file to resume (resuming without it "
                  "would silently switch to the run_seed(--seed + 1000*resets, i) schedule)")
-    tcfg = {"args": vars(a), "training": tr, "model": cfg["model"], "ascension": asc, "eval_ascensions": eval_ascs}
+    tcfg = {"args": vars(a), "config": cfg_meta, "training": tr, "model": cfg["model"], "ascension": asc,
+            "eval_ascensions": eval_ascs}
     if seed_file_meta is not None:
         tcfg["seed_file"] = seed_file_meta
     (out / "train_config.json").write_text(json.dumps(tcfg, indent=1))
@@ -497,6 +521,7 @@ def main():
           f"{sum(p.numel() for p in agent.parameters()) / 1e6:.2f}M parameters, {device}", flush=True)
 
     next_eval, next_save, it, t_start = step + a.eval_every, step + a.save_every, 0, time.perf_counter()
+    next_milestone = (step // a.milestone_every + 1) * a.milestone_every
     try:
         while step < a.steps:
             agent.eval()
@@ -621,10 +646,13 @@ def main():
                               f"  long {e['long_fights']:.2f}", flush=True)
                 next_eval += a.eval_every
             if step >= next_save:
-                save(out, agent, opt, step, resets, cfg, tr, asc, milestone=step % a.milestone_every == 0,
+                milestone = step >= next_milestone
+                save(out, agent, opt, step, resets, cfg, tr, asc, milestone=milestone,
                      opt_w=opt_w, modifier=modifier_on, seed_state=seed_state_now(), seed_file=seed_file_meta)
                 stats.save(out / "stats.json")
                 next_save += a.save_every
+                while next_milestone <= step:
+                    next_milestone += a.milestone_every
             if (out / "STOP").is_file():     # how to stop a run between two iterations with everything saved: a background
                 (out / "STOP").unlink()      # process on Windows does not get Ctrl+C, so it is asked by file
                 print("STOP found: stopping with everything saved", flush=True)

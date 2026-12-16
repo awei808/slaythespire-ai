@@ -44,9 +44,25 @@ python verify/combat_check.py
 
 When changing the model forward path, run `compact_check.py` and `static_check.py` before training.
 
-## Training configuration and records
+## v2.1 locked training configuration
 
-New full-run training uses the default `examples/silent_a20/config.json`. `--config` is reserved for explicit A/B variants, and the variant must be recorded in the run directory. Confirm the actual reward keys in the checkpoint; `weights.pt["training"]` is the authoritative record.
+The current clean v2.1 line uses the post-2020-11-30 human data (`build_version >= 2020-11-30`) and immutable config files:
+
+- Full-run: `examples/silent_a20/config_v21_full.json` (v2 CardFacts 87 cols + select head, Reward2 keys, rebuilt human HP reference). `train.py` uses this file by default when present; pass `--config ''` only for the legacy `config.json` baseline. A resume refuses to run if the saved `train_config.json` model/training/reward differs from the current config.
+- Combat-specialized: `examples/silent_a20/config_v21_combat.json` (v3.1 min-loss reward `cost 3 / hp_margin 0 / hp_penalty 5`, `lr 3e-5`, v2.1 mix + v3.1 curriculum, `v2_archive_10m/best.pt` base). `train_combat.py` loads it by default and writes `train_config.json` with the config SHA256; pass `--config ''` only for legacy CLI defaults.
+
+The reconstruction pipeline is reproducible from `sts-lightspeed-toolkit/`:
+
+```bash
+python examples/silent_a20/human_fights.py --data ../data/sts_human/final_2020_11_30/human_runs_silent_a20.jsonl   --out ../data/sts_human/final_2020_11_30/fights_silent_a20.jsonl --all-outcomes --report
+python tools/mix_combat_data.py --ai ../data/sts_human/ai_fights_cards_46m_full.jsonl   --human ../data/sts_human/final_2020_11_30/fights_silent_a20.jsonl   --out ../data/sts_human/final_2020_11_30/combat_v21_mix.jsonl   --split-json ../data/sts_human/final_2020_11_30/combat_v21_mix_split.json   --human-frac 0.12 --group-by-seed --min-build 2020-11-30
+python tools/build_v3_training_mix.py --mix ../data/sts_human/final_2020_11_30/combat_v21_mix.jsonl   --split ../data/sts_human/final_2020_11_30/combat_v21_mix_split.json --v3-dir ../data/sts_human --v3-suffix v31   --copies 19 --out-data ../data/sts_human/final_2020_11_30/combat_v21_mix_v31.jsonl   --out-split ../data/sts_human/final_2020_11_30/combat_v21_mix_v31_split.json
+python tools/build_v21_archive.py --human ../data/sts_human/final_2020_11_30/fights_silent_a20.jsonl --ai ../data/sts_human/final_2020_11_30/ai_fights_46m_full_v21.jsonl --ai-core 'f456349+combat-scenario+action-facts+enemy-modifier+derived-fix' --ai-cap 600000 --out-data ../data/sts_human/final_2020_11_30/combat_v21_archive.jsonl --out-split ../data/sts_human/final_2020_11_30/combat_v21_archive_split.json
+python tools/build_v3_training_mix.py --mix ../data/sts_human/final_2020_11_30/combat_v21_archive.jsonl --split ../data/sts_human/final_2020_11_30/combat_v21_archive_split.json --v3-dir ../data/sts_human --v3-suffix v31 --copies 150 --out-data ../data/sts_human/final_2020_11_30/combat_v21_archive_v31.jsonl --out-split ../data/sts_human/final_2020_11_30/combat_v21_archive_v31_split.json
+python verify/data_pipeline_check.py
+```
+
+Confirm the actual reward keys in the checkpoint; `weights.pt["training"]` is the authoritative record.
 
 ```bash
 python -c "import json; d=json.load(open('examples/silent_a20/config.json',encoding='utf-8')); print({k:v for k,v in d['training'].items() if k.startswith('r_')})"

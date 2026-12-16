@@ -4,7 +4,9 @@ The standard mix keeps its original train/val/test split.  Every v3 scenario is 
 train only, with fresh run ids; val/test remain the original standard mix so the pass4 number stays comparable.
 """
 import argparse
+import copy
 import json
+from collections import Counter
 from pathlib import Path
 
 
@@ -44,9 +46,26 @@ def main():
             added.append(r)
             sets["train"].add(int(r["run"]))
     rows = mix + added
-    out_split = {"splits": {k: {"runs": sorted(v)} for k, v in sets.items()}}
+    out_split = copy.deepcopy(split)
+    if "splits" not in out_split:
+        out_split = {"splits": out_split}
+    blocks = out_split["splits"]
+    for k in ("train", "val", "test"):
+        rs = [r for r in rows if int(r["run"]) in sets[k]]
+        block = blocks.setdefault(k, {})
+        block["runs"] = sorted(sets[k])
+        block["scenarios"] = len(rs)
+        block["source"] = dict(sorted(Counter(str(r.get("source")) for r in rs).items()))
+        block["act"] = dict(sorted(Counter(str(int(r.get("act", 0))) for r in rs).items()))
+        block["room"] = dict(sorted(Counter(str(int(r.get("room", 0))) for r in rs).items()))
+    out_split["generated_by"] = "tools/build_v3_training_mix.py"
+    out_split["output"] = {"path": str(Path(a.out_data).resolve()), "scenarios": len(rows),
+                           "runs": len(set().union(*sets.values()))}
+    out_split["v3_suffix"] = s
+    out_split["v3_copies"] = max(1, a.copies)
+    out_split["v3_rows"] = len(added)
     Path(a.out_data).write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
-    Path(a.out_split).write_text(json.dumps(out_split, ensure_ascii=False), encoding="utf-8")
+    Path(a.out_split).write_text(json.dumps(out_split, indent=1) + "\n", encoding="utf-8")
     n_train = len(sets["train"])
     print(f"wrote {len(rows)} rows: standard {len(mix)} + v3 {len(added)}; "
           f"train runs {n_train}, v3 share {100.0 * len(added) / max(1, len(rows)):.1f}%")

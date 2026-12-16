@@ -443,6 +443,7 @@ def fights(run, run_index, dropped):
             "human_damage": float(d.get("damage", 0)), "human_hp_loss": max(0, hp_before - hp_after),
             "human_turns": float(d.get("turns", 0)), "human_potions": pcount,
             "source": "human", "human_source": run.get("_source", ""),
+            "build_version": run.get("build_version", ""),
         })
     return out
 

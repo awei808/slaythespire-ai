@@ -101,11 +101,20 @@ def main():
     ap.add_argument("--human-frac", type=float, default=0.20)
     ap.add_argument("--group-by-seed", action="store_true",
                     help="split whole run_seed groups (AI seeds repeat across episodes) instead of single runs")
+    ap.add_argument("--min-build", default=None,
+                    help="reject human rows without build_version >= YYYY-MM-DD (e.g. 2020-11-30)")
     a = ap.parse_args()
     rooms = room_names()
 
     ai = load(a.ai)
     human = load(a.human)
+    if a.min_build:
+        bad = [r for r in human if not r.get("build_version")
+               or str(r["build_version"])[:10] < a.min_build]
+        if bad:
+            raise SystemExit(f"{len(bad)} human rows lack build_version >= {a.min_build} "
+                             f"(first: {bad[0].get('run')}, {bad[0].get('floor')}, {bad[0].get('build_version')!r})")
+    human_builds = dict(sorted(Counter(str(r.get("build_version", "")) for r in human).items()))
     for r in ai + human:
         if "run_seed" not in r:
             raise SystemExit(f"scenario without run_seed (regenerate with the updated ai_fights/human_fights)")
@@ -185,7 +194,8 @@ def main():
             "ai": {"path": str(Path(a.ai).resolve()), "fights_in": len(ai), "fights_used": len(ai_kept),
                    "runs_in": len({int(r["run"]) for r in ai})},
             "human": {"path": str(Path(a.human).resolve()), "fights_in": len(human),
-                      "fights_used": len(human_sorted), "runs_in": len({int(r["run"]) for r in human})},
+                      "fights_used": len(human_sorted), "runs_in": len({int(r["run"]) for r in human}),
+                      "min_build": a.min_build, "builds": human_builds},
         },
         "output": {"path": str(Path(a.out).resolve()), "scenarios": len(mixed), "runs": len(runs)},
         "splits": {},

@@ -15,6 +15,7 @@ act2-4.  ``--patience``/``--min-delta`` stop on a plateau of validation ``pass4`
 ``weights.pt`` remains the last step, so use ``best.pt`` for the gate and merge.
 """
 import argparse
+import hashlib
 import json
 import random
 import sys
@@ -25,6 +26,8 @@ import numpy as np
 import torch
 
 HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+LOCKED_CONFIG = HERE / "config_v21_combat.json"
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parents[1] / "bindings"))
 
@@ -228,53 +231,127 @@ def evaluate(agent, env, device, greedy=True, compact=True, max_iters=0, log=pri
     return out
 
 
+LEGACY_DEFAULTS = {
+    "data": str(HERE.parents[2] / "data" / "sts_human" / "final_2020_11_30" / "fights_silent_a20.jsonl"),
+    "split_json": "",
+    "out": str(ROOT / "runs" / "silent_a20_combat"),
+    "load": "",
+    "steps": 5_000_000,
+    "n_envs": 2048,
+    "rollout": 64,
+    "epochs": 3,
+    "minibatch": 8192,
+    "lr": 1e-4,
+    "gamma": 0.99,
+    "lam": 0.95,
+    "clip": 0.2,
+    "ent": 0.005,
+    "vf": 0.5,
+    "micro": 1024,
+    "token_budget": 98304,
+    "seed_copies": 2,
+    "cost_weight": 1.0,
+    "win_bonus": 1.0,
+    "potion_weight": 0.2,
+    "hp_margin": 4.0,
+    "hp_penalty": 1.0,
+    "eval_every": 1_000_000,
+    "eval_iters": 0,
+    "save_every": 1_000_000,
+    "seed": 0,
+    "stratify": "none",
+    "target_json": "",
+    "patience": 0,
+    "min_delta": 0.0,
+    "min_steps": 0,
+    "max_hours": 0.0,
+}
+
+
+def load_locked_config(path):
+    """Return (flat config dict, metadata) for the locked combat config JSON."""
+    path = Path(path)
+    if not path.is_file():
+        raise SystemExit(f"combat config not found: {path}")
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    flat = {}
+    for key, value in cfg.items():
+        if key in ("data", "training", "reward") and isinstance(value, dict):
+            flat.update(value)
+        else:
+            flat[key] = value
+    meta = {"path": str(path.resolve()), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+    return flat, meta
+
+
+def resolve_data_path(value):
+    if not value:
+        return value
+    p = Path(value)
+    return str((p if p.is_absolute() else ROOT / p).resolve())
+
+
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--data", default=str(HERE.parents[2] / "data" / "sts_human" / "final_2020_11_30" / "fights_silent_a20.jsonl"))
-    ap.add_argument("--split-json", default="",
+    ap = argparse.ArgumentParser(
+        epilog="By default locked parameters/reward/data come from examples/silent_a20/config_v21_combat.json; "
+               "pass --config '' to use legacy CLI defaults instead.")
+    ap.add_argument("--config", default=None,
+                    help=f"locked combat config JSON (default {LOCKED_CONFIG.relative_to(ROOT)}; '' = legacy defaults)")
+    ap.add_argument("--data", default=None)
+    ap.add_argument("--split-json", default=None,
                     help="use splits.train/val/test.runs from this file instead of the seeded 80/10/10 split")
-    ap.add_argument("--out", default=str(HERE.parents[1] / "runs" / "silent_a20_combat"))
-    ap.add_argument("--load", default="", help="checkpoint to start from (required; the old human default is incompatible)")
-    ap.add_argument("--steps", type=int, default=5_000_000)
-    ap.add_argument("--n-envs", type=int, default=2048)
-    ap.add_argument("--rollout", type=int, default=64)
-    ap.add_argument("--epochs", type=int, default=3)
-    ap.add_argument("--minibatch", type=int, default=8192)
-    ap.add_argument("--lr", type=float, default=1e-4)
-    ap.add_argument("--gamma", type=float, default=0.99)
-    ap.add_argument("--lam", type=float, default=0.95)
-    ap.add_argument("--clip", type=float, default=0.2)
-    ap.add_argument("--ent", type=float, default=0.005)
-    ap.add_argument("--vf", type=float, default=0.5)
-    ap.add_argument("--micro", type=int, default=1024)
-    ap.add_argument("--token-budget", type=int, default=98304)
-    ap.add_argument("--seed-copies", type=int, default=2)
-    ap.add_argument("--cost-weight", type=float, default=1.0)
-    ap.add_argument("--win-bonus", type=float, default=1.0)
-    ap.add_argument("--potion-weight", type=float, default=0.2)
-    ap.add_argument("--hp-margin", type=float, default=4.0,
+    ap.add_argument("--out", default=None)
+    ap.add_argument("--load", default=None, help="checkpoint to start from (required; the old human default is incompatible)")
+    ap.add_argument("--steps", type=int, default=None)
+    ap.add_argument("--n-envs", type=int, default=None)
+    ap.add_argument("--rollout", type=int, default=None)
+    ap.add_argument("--epochs", type=int, default=None)
+    ap.add_argument("--minibatch", type=int, default=None)
+    ap.add_argument("--lr", type=float, default=None)
+    ap.add_argument("--gamma", type=float, default=None)
+    ap.add_argument("--lam", type=float, default=None)
+    ap.add_argument("--clip", type=float, default=None)
+    ap.add_argument("--ent", type=float, default=None)
+    ap.add_argument("--vf", type=float, default=None)
+    ap.add_argument("--micro", type=int, default=None)
+    ap.add_argument("--token-budget", type=int, default=None)
+    ap.add_argument("--seed-copies", type=int, default=None)
+    ap.add_argument("--cost-weight", type=float, default=None)
+    ap.add_argument("--win-bonus", type=float, default=None)
+    ap.add_argument("--potion-weight", type=float, default=None)
+    ap.add_argument("--hp-margin", type=float, default=None,
                     help="free absolute HP loss above the human loss before the threshold penalty starts")
-    ap.add_argument("--hp-penalty", type=float, default=1.0,
+    ap.add_argument("--hp-penalty", type=float, default=None,
                     help="reward cost per max-hp fraction of HP lost beyond human_hp_loss + hp_margin")
-    ap.add_argument("--eval-every", type=int, default=1_000_000)
-    ap.add_argument("--eval-iters", type=int, default=0,
+    ap.add_argument("--eval-every", type=int, default=None)
+    ap.add_argument("--eval-iters", type=int, default=None,
                     help="cap on steps per evaluation chunk (0: max_steps + 8, enough for every fight to end)")
-    ap.add_argument("--save-every", type=int, default=1_000_000)
-    ap.add_argument("--seed", type=int, default=0, help="global random seed (torch/numpy/python and sampler)")
-    ap.add_argument("--stratify", choices=("none", "act_room", "source"), default="none",
+    ap.add_argument("--save-every", type=int, default=None)
+    ap.add_argument("--seed", type=int, default=None, help="global random seed (torch/numpy/python and sampler)")
+    ap.add_argument("--stratify", choices=("none", "act_room", "source"), default=None,
                     help="resample the training batch each PPO iteration: act_room or source weighted target")
-    ap.add_argument("--target-json", default="",
+    ap.add_argument("--target-json", default=None,
                     help="optional weight JSON for --stratify (act-room cells or source names); defaults are built in")
-    ap.add_argument("--patience", type=int, default=0,
+    ap.add_argument("--patience", type=int, default=None,
                     help="stop after this many non-improving val pass4 evals (0 disables)")
-    ap.add_argument("--min-delta", type=float, default=0.0,
+    ap.add_argument("--min-delta", type=float, default=None,
                     help="minimum val pass4 improvement to reset patience")
-    ap.add_argument("--min-steps", type=int, default=0,
+    ap.add_argument("--min-steps", type=int, default=None,
                     help="do not early-stop before this many steps")
-    ap.add_argument("--max-hours", type=float, default=0.0)
+    ap.add_argument("--max-hours", type=float, default=None)
     ap.add_argument("--eval-only", action="store_true")
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     a = ap.parse_args()
+    cfg_path = LOCKED_CONFIG if a.config is None else (Path(a.config) if a.config else None)
+    cfg_flat, config_meta = ({}, None) if cfg_path is None else load_locked_config(cfg_path)
+    for key, value in {**LEGACY_DEFAULTS, **cfg_flat}.items():
+        if getattr(a, key) is None:
+            setattr(a, key, value)
+    a.data = resolve_data_path(a.data)
+    a.split_json = resolve_data_path(a.split_json)
+    a.target_json = resolve_data_path(a.target_json)
+    a.load = resolve_data_path(a.load)
+    a.out = resolve_data_path(a.out)
     if not a.load:
         ap.error("--load is required, e.g. runs/silent_a20_next_3080ti_cards_50m/weights.pt")
 
@@ -329,6 +406,8 @@ def main():
               "hp_margin": a.hp_margin, "hp_penalty": a.hp_penalty,
               "seed": a.seed, "stratify": a.stratify,
               "target": {str(k): float(v) for k, v in (target or {}).items()}}
+    (out / "train_config.json").write_text(json.dumps(
+        {"config": config_meta, "args": vars(a), "training": tr_cfg}, indent=1))
     logf = open(out / "log.jsonl", "a", buffering=1)
     step, it, t_start = 0, 0, time.perf_counter()
     next_eval, next_save = a.eval_every, a.save_every
