@@ -1,6 +1,6 @@
 # 项目进度：静默猎手 A20 Transformer
 
-最后更新：2026-12-22
+最后更新：2026-12-23
 
 > 当前状态唯一入口。当前人类行为和参考统计见 [当前人类参考与行为基线](audit/human_data_830_stats_2026-12-19.md)；人类数据版本审计与 v2.1 补量见 [数据管线与 v2.1 补量报告](audit/data_pipeline_v21_2026-12-16.md)；2026-12-17 v2.1 首轮训练见 [v2.1 训练记录](audit/v21_training_2026-12-17.md)；2026-12-20 阶段 1D 复评与 P0 见 [1D 复评与 P0 记录](audit/v21_1d_eval_and_p0_2026-12-20.md)；2026-12-21 自对弈复盘见 [AI 自对弈复盘](audit/ai_selfplay_reflection_2026-12-21.md)；2026-12-22 下一轮配置变更与评估见 [下一轮配置变更](audit/v21_next_round_changes_2026-12-22.md)；2026-12-22 P0 reward 刷牌 A/B 收尾见 [P0 A/B 收尾记录](audit/v21_p0_reward_ab_completion_2026-12-22.md)；2026-12-22 战斗辅助头与单机制敌人课程见 [战斗辅助头与机制课程](audit/v21_combat_aux_and_mechanic_curriculum_2026-12-22.md)；历史实验见 [审计与实验报告索引](audit/README.md)。
 
@@ -30,14 +30,14 @@
 - **OOC 诊断**：模型系统性拒绝灵动步法／催化剂／计划妥当等延迟收益卡（0–0.7% vs 人类 58–78%），营火升级占比 4% vs 人类 80%；`CARD_FACTS` 对催化剂／计划妥当／刀刃之舞编码残缺。v2 已补 27 列特殊效果事实。
 - 旧 46M run 仍是更早基线：45.09M greedy 12.15 / sampled 11.82，100 局零胜；旧 3080 Ti 100M（无 HP 默认配置）已作废。历史见 [历史进度档案](audit/progress_history.md)。
 
-## 当前下一步：2026-12-22 下一轮
+## 当前下一步：2026-12-23 下一轮训练执行计划
 
-1. **reward 刷牌 A/B（P0，2026-12-22 已完成）**：四臂 + D300/B1k/D1599 已收齐，progress 不优于 base（D1599 合并 −0.197、B1k −0.218，出牌未减少），保持 `r_cards_need_progress=false`，不再采用 progress 变体；详见 [P0 A/B 收尾记录](audit/v21_p0_reward_ab_completion_2026-12-22.md)。
-2. **使用更新后的 `config_v21_full.json` 做下一轮训练/复评**：新增终局牌组奖励（打击/防御/升级牌数量）；`--modifier` 时敌人缩放已改为 ×9/10；正式 `config_v21*` 新训练必须带 `--seed-file`（B/cycle10），训练前核对 config/core/seed fingerprint 与 `v21_inputs_manifest.json`。
-3. **战斗辅助头/单机制课程（下一轮接入）**：使用更新后的 `config_v21_full.json`（`combat_heads=true`、`aux_dmg_weight=0.02`、`aux_hp_weight=0.02`，默认读取 `combat_aux_human_v21.npz`）进行全局长训；战斗专项可用 `tools/build_mechanic_mix.py` 把 20 场单机制课程（建议 10–20 份）混入 train，验证正确线与随机对照。
-4. **延迟收益目标屏**：在 `tools/train_attn_bc.py` 中使用 `--medium-weight 3.0 --low-weight 1.5 --other-card-weight 1.0 --skip-weight 4.0`（可分档调整）；中强度目标=战术大师/杂技/灵动步法，低强度目标=计划妥当/恐怖/毒雾/后空翻/催化剂/幽魂形态，其余牌不干预；只更新 `DeckAttention`，不动共享编码器/其他头。
-5. **门禁不变**：晋升仍要求 D1599 配对超过 Reward2 Stage2 的 **17.787**，且 OOC 行为（目标牌聚合 >10–15%、skip 8–15%、营火升级与平均战损）不退化；不得用硬 mask、战斗 merge 或 KL 战斗训练。下一轮重点观察终局奖励是否抬升升级数/压低打击数，以及目标屏分层是否把灵动步法/计划妥当等拉起来。
-6. **数据与种子**：当前合法新人类数据仅 830 局/7,704 场；旧 A20runs 与旧种子伪人类方案不采用。补量依赖当前 core AI archive 547,093 场、v3.1 课程及后续合法自对弈/课程/搜索标签；不得把 AI 自主选择混入 human BC/reference/评估集。
+1. **启动前准备（必须先做）**：部署最新代码与配置（`config_v21_full.json` SHA256 `ffd0c266…`，含终局奖励 ×1.5、`combat_heads=true`、`aux_dmg_weight=0.02`、`aux_hp_weight=0.02`；`config_v21_full_cards_progress.json` `0153f4e2…`），并上传两个 gitignore 数据文件 `data/sts_human/final_2020_11_30/combat_aux_human_v21.npz` 与 `data/sts_human/synthetic_mechanic_v1.jsonl`。核对 `v21_inputs_manifest.json`（20 个文件）、执行 `verify/data_pipeline_check.py`、`verify/combat_aux_check.py`、`verify/curriculum_mechanics_check.py`、`train.py --selftest` 与带 aux 的 `train.py --smoke`；同一时间只允许一个 GPU 训练进程。当前云服务器已关闭，需要训练时先开 3080 Ti（或可用 GPU）并告知。
+2. **主候选短训（优先）：最新奖励 + 战斗辅助头，2M × 2 seeds**：从 Reward2 Stage2 `runs/v2_reward2_a20_20m/weights.pt` `--init`，默认加载 `config_v21_full.json`，沿用 P0 的 seed `20261220` / `20261221`、cycle10 seed 文件（SHA256 `c95579cf…`）、`--bc-prior 0.02 --steps 2000000 --eval-every 500000 --eval-runs 100 --eval-ascensions 0,20 --compact --no-graphs --micro 1024 --token-budget 196608 --mem-cap 0.9 --save-every 500000 --milestone-every 10000000 --log-every 5 --device cuda`。**此轮不要加 `--modifier`**（主候选是 vanilla warm start；9/10 敌人让步留给后续从零/长训独立分支）。这样可直接复用 P0 旧配置同 seed 的 `base_s20261220` / `base_s20261221` 作为对照（D1599 均值 17.917 / B1k 17.379 / D300 17.14），无需重跑控制组；注意 `--no-graphs` 因为 aux 头走 eager 路径。
+3. **主候选门禁与后续**：先看 D300 行为（最终牌组升级数/防御/打击数、skip、目标牌聚合、平均战损），再跑 B1k + D1599 paired；晋升要求 **D1599 超过 Reward2 Stage2 的 17.787**（并最好超过旧配置 2M 对照的 17.917），且 OOC 行为不退化（skip 约 8–15%、升级数上升、目标牌聚合提升、平均战损不升高）。通过后再扩 5M→20M；若失败，做单变量消融（只开终局奖励：`aux_dmg_weight=aux_hp_weight=0`；或只开辅助头：`r_deck_*` 置 0），同 seed 对照，不把混合配置继续盲扩。
+4. **独立实验 A：延迟收益目标屏分档 BC（低成本，单独评估）**：用 `tools/train_attn_bc.py` 的默认分档权重（中 3.0 / 低 1.5 / 其他 1.0 / skip 4.0；中强度=战术大师/杂技/灵动步法，低强度=计划妥当/恐怖/毒雾/后空翻/催化剂/幽魂形态，只更新 `DeckAttention`）在现有 v21 选择屏数据上跑离线 BC，评估 D300/B1k/D1599；与 R 的 D 17.689 对比。不要把这步混入主全局长训，也不要在同一 GPU 上并行；只有通过 OOC 门禁并超过基线后，才在后续独立实验里考虑作为初始化权重。
+5. **独立实验 B：单机制敌人课程（单独战斗分支）**：用 `tools/build_mechanic_mix.py` 把 `synthetic_mechanic_v1.jsonl`（10 机制 × 2 场，20/20 tight）按 `--copies 10–20` **只追加到 train** 构造 combat mix（验证集/测试集不变）；从适当战斗基座做短程 combat 训练，再评标准 combat test 与整局迁移。与主全局短训分开跑，不 merge、不用硬 mask。
+6. **门禁与禁区不变**：正式基线仍是 Reward2 Stage2（B1k 17.320 / D 17.787）；`r_cards_need_progress=false`；不得用硬 OOC mask、战斗 merge、KL 战斗训练或固定 skip 对齐；当前合法新人类数据仍仅 830 局/7,704 场，不得把旧 A20runs 或 AI 自主选择混入 human BC/reference/eval。
 
 ## 历史执行记录：v2 六步计划（2026-12-12）
 
