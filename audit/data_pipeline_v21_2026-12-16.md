@@ -1,7 +1,7 @@
 # 人类数据版本审计、数据管线修复与 v2.1 补量（2026-12-16）
 
 > 本文记录 2026-12-15 至 12-16 的数据审计、补量、配置锁定与子代理验收结果。
-> 当前训练状态与下一步以 [PROGRESS.md](../PROGRESS.md) 为准；操作命令见 [OPERATIONS.md](../OPERATIONS.md)。
+> 当前训练状态与下一步以 [PROGRESS.md](../PROGRESS.md) 为准；操作命令见 [OPERATIONS.md](../OPERATIONS.md)。当前人类行为、卡牌、营火、路线、商店和战斗参考的重算结果以 [当前人类参考与行为基线](human_data_830_stats_2026-12-19.md) 为准；本报告只负责数据版本、派生场景和锁定配置。
 
 ## 1. 结论摘要
 
@@ -37,7 +37,7 @@
 
 - 所有 830 局和 7,704 场战斗均满足 `build_version >= 2020-11-30`；`fights_silent_a20.jsonl` 每行带 `build_version`。
 - 此前缺少 `relic_stats` 的记录已调查：`1613595178.run`（p0）缺 `relic_stats` 是原文件字段本身缺失，已从种子/记录还原 `counters` 与 `obtain_stats`（commit `1098998`）；6 条 `path_taken/path_per_floor` 不一致记录均来自 `baalorlord/p2` 的 mod profile（Downfall 等角色），不入正式原版规则处理。
-- `human_bc_final` 已用新 830 局与修复后的特征重训：卡牌 test top1 56.86% / top3 94.72%，路线 top1 50.68%，营火 top1 75.36%。
+- `human_bc_final` 已用新 830 局与修复后的特征重训：卡牌 test top1 56.86% / top3 94.72%，路线 top1 50.68%，营火 top1 75.36%。行为统计另见 [当前人类参考与行为基线](human_data_830_stats_2026-12-19.md)：`all_830` 用于总体行为，`wins_430` 只用于胜者 HP/战斗参考。
 
 ### 2.3 旧版种子 + AI 半人类方案结论
 

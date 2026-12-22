@@ -4,7 +4,7 @@
 用途：指导 `D:/slaythespire-ai` 静默猎手 A0→A20 训练项目
 依据：联网检索的公开资料 + 本项目历史进度、`sim/docs/env.md` / `agent.py` 实际代码
 
-> 本文是 2026-12-07 的分析快照；其中的模型层数、项目状态和建议不一定代表当前结论。实验状态请查根目录 [PROGRESS.md](../PROGRESS.md)，原时间线已移至 [progress_history.md](progress_history.md)。长战斗/截断与棱镜碎片专题见本文末尾链接。
+> 本文是 2026-12-07 的分析快照；其中的模型层数、项目状态、旧人类数据和建议不一定代表当前结论。实验状态请查根目录 [PROGRESS.md](../PROGRESS.md)，当前人类统计请查 [human_data_830_stats_2026-12-19.md](human_data_830_stats_2026-12-19.md)，原时间线已移至 [progress_history.md](progress_history.md)。长战斗/截断与棱镜碎片专题见本文末尾链接。
 
 ---
 

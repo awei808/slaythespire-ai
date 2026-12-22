@@ -1,5 +1,7 @@
 # 下一步训练计划（2026-12-08，历史草案）
 
+> **历史快照**：本文是 2026-12-08 的设计草案，已不再是待执行计划。若其中出现旧人类统计或旧数据路径，只描述当时方案，不能作为当前人类行为基线；当前状态以 [`PROGRESS.md`](PROGRESS.md) 为准，当前人类统计以 [`audit/human_data_830_stats_2026-12-19.md`](audit/human_data_830_stats_2026-12-19.md) 为准。
+
 > 状态：本文记录的下一架构与训练方案已实现并完成阶段训练，不再是当前待执行计划。当前训练状态以 [`PROGRESS.md`](PROGRESS.md) 为准；当前推荐的下一步是 A20 战斗专项，见 [`audit/combat_training_next_steps_2026-12-10.md`](audit/combat_training_next_steps_2026-12-10.md)。本文后续内容保留作设计与决策记录。
 
 ## 1. 目标

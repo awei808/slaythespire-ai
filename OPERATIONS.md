@@ -40,6 +40,8 @@ python verify/static_check.py
 python verify/reward_check.py
 python verify/architecture_check.py
 python verify/combat_check.py
+python verify/ooc_check.py
+python verify/ooc_rollout_check.py
 python verify/data_pipeline_check.py
 ```
 
@@ -49,8 +51,9 @@ When changing the model forward path, run `compact_check.py` and `static_check.p
 
 The current clean v2.1 line uses the post-2020-11-30 human data (`build_version >= 2020-11-30`) and immutable config files:
 
-- Full-run: `examples/silent_a20/config_v21_full.json` (v2 CardFacts 87 cols + select head, Reward2 keys, rebuilt human HP reference). `train.py` uses this file by default when present; pass `--config ''` only for the legacy `config.json` baseline. A resume refuses to run if the saved `train_config.json` model/training/reward differs from the current config.
+- Full-run: `examples/silent_a20/config_v21_full.json` (v2 CardFacts 87 cols + select head, Reward2 keys, rebuilt human HP reference). `train.py` uses this file by default when present; pass `--config ''` only for the legacy `config.json` baseline. Formal fresh runs with any `config_v21*` config now **require `--seed-file`** (`fullrun_seeds_v21_train.txt` for ≤2.22M steps, or the locked 10× cycle file `fullrun_seeds_v21_train_cycle10.txt`, sha256 `c95579cf…`, for ≤~22.2M steps); `--smoke` and `--resume` are exempt. A `train_config.json` now carries an input `fingerprint` (config/core/seed/bc/ooc/select/card_extra hashes etc.); `--resume` refuses any drift (legacy configs without fingerprint compare their recorded fields). `data/sts_human/final_2020_11_30/v21_inputs_manifest.json` pins the input/data/config/reference SHA256 and is checked by `verify/data_pipeline_check.py`.
 - Combat-specialized: `examples/silent_a20/config_v21_combat.json` (v3.1 min-loss reward `cost 3 / hp_margin 0 / hp_penalty 5`, `lr 3e-5`, `combat_v21_archive_v31.jsonl` + v3.1 curriculum, `v2_archive_10m/best.pt` base). `train_combat.py` loads it by default and writes `train_config.json` with the config SHA256; pass `--config ''` only for legacy CLI defaults.
+- OOC card-choice teacher / select BC: `tools/train_attn_bc.py` trains only `DeckAttention` from saved select screens with target/skip/other sample weights (see [v2.1 training record](audit/v21_training_2026-12-17.md)); `train.py` adds `--select-bc-attn-only` (freeze shared encoder/heads for policy BC) and `--select-repeats` (select-data updates per iteration). Recovered 2026-12-17 weights/logs/evals are in `runs/v21_2026-12-17_weights/` (weights under `release_stage/weights/`, logs `release_stage/logs/`, key D300/B1k/D JSONLs `release_stage/evals/`).
 
 The reconstruction pipeline is reproducible from `sts-lightspeed-toolkit/`:
 

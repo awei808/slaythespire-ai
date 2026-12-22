@@ -1,5 +1,7 @@
 # 项目进度记录：静默猎手 A0 → A20 Transformer Agent
 
+> **历史快照**：本文件保留旧的实验时间线和当时使用的数据口径。文中旧 `A20runs.json` / `fights_a20.jsonl` 数字不可外推为当前人类基线；当前状态看根目录 [`PROGRESS.md`](../PROGRESS.md)，当前人类统计看 [`human_data_830_stats_2026-12-19.md`](human_data_830_stats_2026-12-19.md)。
+
 最后更新：2026-12-10
 
 > **历史档案**：此文件保留原 `PROGRESS.md` 的完整实验记录（编号 1.1–1.28）。当前状态和建议以根目录 [`PROGRESS.md`](../PROGRESS.md) 为准；战斗计划见 [专项方案](combat_training_next_steps_2026-12-10.md)。

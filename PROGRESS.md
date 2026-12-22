@@ -1,13 +1,13 @@
 # 项目进度：静默猎手 A20 Transformer
 
-最后更新：2026-12-16
+最后更新：2026-12-19
 
-> 当前状态唯一入口。人类数据版本审计、v2.1 补量与锁定配置见 [数据管线与 v2.1 补量报告](audit/data_pipeline_v21_2026-12-16.md)；v2 重训计划与历史实验见 [v2 重训计划](audit/v2_retraining_plan_2026-12-12.md)；上一基线（hp10@51M，现第二）与 OOC 诊断见 [HP 定价与 OOC 报告](audit/hp_pricing_and_ooc_2026-12-11.md)；完整实验时间线见 [历史进度档案](audit/progress_history.md)。
+> 当前状态唯一入口。当前人类行为和参考统计见 [当前人类参考与行为基线](audit/human_data_830_stats_2026-12-19.md)；人类数据版本审计、v2.1 补量与锁定配置见 [数据管线与 v2.1 补量报告](audit/data_pipeline_v21_2026-12-16.md)；2026-12-17 v2.1 训练全过程与暂停点见 [v2.1 训练记录](audit/v21_training_2026-12-17.md)；历史实验见 [审计与实验报告索引](audit/README.md)。
 
 ## 当前结论
 
 - **人类数据版本口径已清理（2026-12-16）**：旧 `A20runs.json`（7,155 局，96.7% 为 `2020-07-30` build）及其派生 `fights_a20.jsonl`（13,211 场）属于 2020-11-30 玩法更新前的版本，已退出新训练；新导入 `final_2020_11_30` 的 830 局静默猎手 A20/7,704 场全部 `build_version >= 2020-11-30`（2022-12-18 462 局/4,447 场，其余 368 局为后续兼容 build），430 胜/400 负。详见 [数据管线与 v2.1 补量报告](audit/data_pipeline_v21_2026-12-16.md)。
-- **v2.1 数据与配置已锁定，尚未启动新训练**：`combat_v21_archive_v31.jsonl` 570,547 行（当前 core AI 547,093 + human 7,704 + v3.1 15,750），split 460,434/55,062/55,051，run_seed 分组无交叉；fullrun seeds 13,913/1,719 与 archive split 对齐。锁定 `config_v21_full.json`（v2 + Reward2 + 新人类参考）与 `config_v21_combat.json`（v3.1 min-loss，cost3/margin0/penalty5，lr3e-5，基座 `v2_archive_10m/best.pt`）；`train.py`/`train_combat.py` 默认加载锁定配置并记录 SHA256，`--resume` 拒绝配置漂移。`human_bc_final` 已用新 830 局与修复后的特征重训（card test top1 56.9%）。
+- **v2.1 数据与配置已锁定（2026-12-17 已完成一轮训练并暂停）**：`combat_v21_archive_v31.jsonl` 570,547 行（当前 core AI 547,093 + human 7,704 + v3.1 15,750），split 460,434/55,062/55,051，run_seed 分组无交叉；fullrun seeds 13,913/1,719 与 archive split 对齐。锁定 `config_v21_full.json`（v2 + Reward2 + 新人类参考）与 `config_v21_combat.json`（v3.1 min-loss，cost3/margin0/penalty5，lr3e-5，基座 `v2_archive_10m/best.pt`）；`train.py`/`train_combat.py` 默认加载锁定配置并记录 SHA256，`--resume` 拒绝配置漂移。`human_bc_final` 已用新 830 局与修复后的特征重训（card test top1 56.9%）。AMD 实例已按用户通知停止训练（`STOP`）并在销毁前回收全部权重/日志/关键评估至 `sts-lightspeed-toolkit/runs/v21_2026-12-17_weights/`，详细过程见 [v2.1 训练记录](audit/v21_training_2026-12-17.md)。
 - **旧版本种子 + AI 半人类方案不采用**：旧 `A20runs` 96% 为 `2020-07-30`；60 个旧 Silent A20 胜局 seed 在 V2.3.4 模拟器抽测仅 18/60 匹配旧涅奥选项，且旧人类选择因牌值更新过期，AI 自主步骤只能算 self-play 而非人类监督；补量改用当前 core 模拟器 AI bank 与新人类数据。
 - **v2 重训线进行中**：新架构（CardFacts v2 87 列 + 辅助选择头）+ 单卡/遗物课程 + 从零训练；旧 46M/51M 只作基线，不 init、不 merge、不做 KL。
 - **整局 B1k/D 口径已补，Reward2 Stage2 成为新最佳**：v2 40M B1k **15.067** / D **15.523**，对 hp10@51M 配对 **−1.659 [−2.207,−1.108] / −1.279 [−1.694,−0.852]**，确实更低；但 **Reward2 Stage2 B1k 17.320 / D 17.787**，配对 **+0.594 [+0.028,+1.165] / +0.985 [+0.556,+1.426]**，**超过旧 51M（16.726/16.802）**。此前 13.89 vs 16.726 是 100 局训练 eval 与 B1k/D raw greedy 的口径差，不是整局真实差距。
@@ -18,7 +18,7 @@
 - **v2 40M 全局长训已早停**：`runs/silent_a20_v2_100m`（3080 Ti，tree-k=4），从 `runs/v2_fair_mix_15m/weights.pt` init，100M 封顶；40,370,176 步早停，A20 平台 ~12.3。B1k/D **15.067/15.523**，低于旧 51M；40M 原始 checkpoint 不采用。
 - **v2 全局长训 20M–40M 趋势与早停**：A20 greedy eval floor 5M **7.96** → 10M **9.75** → 15M **10.67** → 20M **11.76** → 25M **12.74** → 30M **12.02** → 35M **12.11** → 40M **12.27**；A0 greedy 23.51 → 25.76。A20 在 **12–12.7 平台** 20M 步，40M 仍 ≤12.5，按预注册规则在 **40,370,176 步早停**；仍 0 胜。最终 `weights.pt` step 40,370,176，`milestones/w0010M–w0040M` 均已保存。v2 全局长训**未超过 51M 基线**（51M B1k floor 16.726 / D 16.802），不采用。
 - **AMD tree-k=1 对照已到 10.09M 并取回权重**：`runs/silent_a20_v2_100m_notree_amd`（Radeon Cloud，ROCm 7.2，48GB）改用 `--out /tmp` + `--milestone-every 10485760` 后续跑；A20 greedy 5M **8.11** → 10.09M **8.92**；权重/日志已下载，实例可销毁。硬件（ROCm vs CUDA）仍是混杂因素，不能单独归因给 tree-k。
-- **第一幕行为诊断（v2 40M / 51M vs 人类心脏胜局）**：模型 skip **3.1–4.8%** vs 人类 **25.6%**；营火升级 **0.10/0.05 次/局** vs 人类 **2.50**（升级占比 4%/2% vs 84%）；删牌 0.38/0.49 vs 0.72，且模型删防御、人类删打击；能力牌抓取 0.09/0.17 vs 0.75；商店买攻击，人类买能力/遗物；第一幕普通战 6.46/6.29 vs 4.82、精英 1.41/1.33 vs 2.09。**v2 40M 没有修复 OOC 估值**，行为与 51M 同型，部分延迟收益卡更差。
+- **第一幕人类行为已按当前 830 局重算（2026-12-19）**：all_830 共 7,599 个第一幕 Boss 前奖励屏，skip **14.6%**；升级 **2.42/局**、休息 **0.44/局**、删牌 **0.44/局**、能力牌抓取 **0.78/局**。这些数字包含 430 胜/400 负并按实际到达机会计数；430 胜局只用于 HP reference。模型与人类的详细逐卡、路线、商店和战斗参考见 [当前人类参考与行为基线](audit/human_data_830_stats_2026-12-19.md) 和 [第一幕行为分析](audit/act1_behavior_2026-12-12.md)，旧 1,557 局/25.6% skip 仅作历史记录。
 - **WLP/能力牌 RETAIN 课程已完成但未过 gate**：672 fair 场景 + 353 脚本 RETAIN 屏；3M 战斗课程 val `pass4` **0.609–0.625**、HP 10.8（人类 6.75），5M 全局长训 A20 **12.07**，RETAIN probe **17/20 仍 slot 0**；WLP 线已停止。卡牌奖励教师方案 1 判负、方案 2 蒸馏后 floor 15.00 低于 Stage2 17.44，均不采用；下一步只考虑 0.02–0.05 低权重软标签 A/B（方案 3 暂不执行）。
 - **Reward2 对局课程**：`config_v2_reward2.json` 把 `r_cards` 0.004→**0.008**、`r_cards_need_progress` true→**false**、`r_heal_scale` 0.5→**0**。Stage 1 `runs/v2_reward2_mod_10m`（10.09M）A20 greedy **13.08**、skip **10.4%**、A0 **27.75**；Stage 2 `runs/v2_reward2_a20_20m`（20.05M）A20 greedy **13.89**、A0 **29.10**，仍 0 胜；但 raw B1k/D **17.320/17.787**（配对 **+0.594/+0.985**）**超过旧 51M**，成为新最佳整局基线。权重已本地备份 `runs/v2_reward2_a20_20m/weights.pt`。100 局训练 eval 不能与 B1k/D 混比；营火升级/延迟收益牌仍未修复。
 - **上一最佳（现第二）整局基线是 hp10@51M**（`runs/silent_a20_next_3080ti_cards_50m_hp10_5m/weights_51m_best.pt`）：B1k 1,000 seeds **16.726 vs 16.099（+0.627，[+0.130,+1.124]）**；D 1,599 held-out **16.802 vs 15.965（+0.837，[+0.452,+1.221]）**。从 51.1M 再续 5M 到 56.2M 无增量（56 vs 51 **−0.287/−0.233**，不显著且行为回退），56M 不采用；Reward2 Stage2 已超过它（17.320/17.787）。
@@ -26,12 +26,14 @@
 - **OOC 诊断**：模型系统性拒绝灵动步法／催化剂／计划妥当等延迟收益卡（0–0.7% vs 人类 58–78%），营火升级占比 4% vs 人类 80%；`CARD_FACTS` 对催化剂／计划妥当／刀刃之舞编码残缺。v2 已补 27 列特殊效果事实。
 - 旧 46M run 仍是更早基线：45.09M greedy 12.15 / sampled 11.82，100 局零胜；旧 3080 Ti 100M（无 HP 默认配置）已作废。历史见 [历史进度档案](audit/progress_history.md)。
 
-## 当前下一步：v2.1 锁定训练
+## 当前下一步：从 2026-12-17 暂停点恢复
 
-1. **先跑全局长训 OOC 纠错分支**：从 `runs/v2_reward2_a20_20m/weights.pt`（当前最佳 B1k/D 17.320/17.787）初始化，使用 `--config examples/silent_a20/config_v21_full.json` + 新 `human_bc_final` 的低权重卡牌/营火软先验（β / select-bc 0.02–0.05）；先 2M × 2 seeds，门禁：延迟收益牌抓取 >10%、skip 8–15%、300D floor ≥17.44、平均 HP 不退化，通过后再扩 5M→20–30M。不要用硬 mask 或 0.1 强蒸馏。
-2. **并行跑战斗专项分支**：从 `runs/v2_archive_10m/best.pt` 初始化，默认加载 `config_v21_combat.json`（当前为 `combat_v21_archive_v31.jsonl` + min-loss 奖励 cost3/margin0/penalty5）；先 1.5M × 2 seeds，门禁 pass4 稳定 ≥42% 且平均 HP/0 战损不退化，再扩量。注意 archive 的 act3/4 样本量偏低（4,763/999，多数为 human），若做全幕评估需考虑 `--stratify act_room` 或补场景。
-3. **复评与晋升**：候选权重复评用 B1k + D 1,599 paired，超过 Reward2 Stage2 的 **17.320 / 17.787** 才替换整局基线；训练前运行 `verify/data_pipeline_check.py`、`train.py --selftest`、`reward_check.py`、`combat_check.py`，并核对 checkpoint 的 `training` / `train_config.json`。
-4. **数据扩充限制**：当前合法可用的新人类数据仅 830 局/7,704 场（430 胜/400 负）；旧 A20runs 与旧种子伪人类方案不采用。补量依靠当前 core AI archive 547,093 场、v3.1 课程及后续合法自对弈/课程/搜索标签；不得把 AI 自主选择混入 human BC、human reference 或评估集。
+1. **阶段 1A（全局 OOC 纠错 2M×2）已失败**：从 Reward2 Stage2 初始化、`config_v21_full.json` + `bc_prior=0.02`；seed1/seed2 D300 floor 17.55/17.10（目标 17.44），延迟收益牌仍接近 0，停止扩训。
+2. **阶段 1B（战斗专项）已停止**：从 `runs/v2_archive_10m/best.pt` 按 `config_v21_combat.json` 训练 1.5M×2 后扩到约 5.11M；新 archive 测试 `pass4` 41.96%→44.33/44.32%→**46.69/46.73%**，但整局迁移/混合路由 B1k/D 配对 **−5.05 / −5.01 层**，不晋升、不 merge。
+3. **阶段 1C（DeckAttention-only 卡牌选择教师）通过 D300 门禁但未晋升**：`tools/train_attn_bc.py` 从 Reward2 初始化，只更新 `DeckAttention`；最终 `R`（9×256 屏，target×6/skip×4/other×0.35，lr3e-4）D300 floor **17.51**、skip **8.62%**、upgrades **0.943**、目标牌聚合 **11.8%**、平均战损 **11.463/战**（基线 11.573）；但 B1k/D paired **17.514/17.689 vs 17.320/17.787（+0.194 / −0.098）**，D 未超过基线，不替换 Reward2 Stage2。
+4. **阶段 1D（从 R 初始化 5M×2 全局）待复评**：seed1（20261229）完成 **5,111,808 步**，最终训练内 A20 greedy 14.44 / A0 29.94；seed2（20261230）在 **4,063,232 步**按 `STOP` 保存退出，A20 greedy 14.37 / A0 27.53。权重复核/后续见 `runs/v21_2026-12-17_weights/release_stage/weights/`。
+5. **恢复后优先**：对阶段 1D 两个权重跑 D300 行为 + B1k/D 1,599 paired；通过且 D 超过 17.787 才考虑晋升；否则续 seed2 到 5M、或按计划扩 5M→20–30M（注意 B seed 池约 2.22M 步，长训需显式 cycle/扩 seed）。R 的目标牌仍只覆盖后空翻、催化剂、战术大师，灵动步法/计划妥当等低，后续可继续目标屏加权或选择头数据；不得用硬 mask、战斗 merge 或 KL 战斗训练。
+6. **数据扩充限制**：当前合法可用的新人类数据仅 830 局/7,704 场（430 胜/400 负）；旧 A20runs 与旧种子伪人类方案不采用。补量依靠当前 core AI archive 547,093 场、v3.1 课程及后续合法自对弈/课程/搜索标签；不得把 AI 自主选择混入 human BC、human reference 或评估集。
 
 ## 历史执行记录：v2 六步计划（2026-12-12）
 
@@ -57,6 +59,7 @@
 
 | 日期 | 结果 | 详细记录 |
 |---|---|---|
+| 2026-12-17 | **v2.1 锁定训练第一轮（已暂停）**：阶段1A OOC全局长训失败；战斗5M archive pass4 46.7%但整局迁移−5层；DeckAttention-only R 过D300门禁（floor17.51/skip8.62%/目标聚合11.8%）但D−0.098不晋升；从R初始化5M×2，seed1完成5,111,808步、seed2 STOP于4,063,232步。全部权重/日志回收到本地 | [v2.1 训练记录](audit/v21_training_2026-12-17.md) |
 | 2026-12-16 | **人类数据版本审计与 v2.1 补量**：旧 `A20runs`/`fights_a20` 退出；新 830 局/7,704 场；archive_v31 570,547 行；fullrun seeds 13,913/1,719；锁定配置与子代理验收 PASS | [数据管线与 v2.1 补量报告](audit/data_pipeline_v21_2026-12-16.md) |
 | 2026-12-15 | **基础数据修复**：修复遗物时间线、楼层/Act 边界、raw/obs 与卡牌 variant 边界；修复 `1613595178.run` 遗物获取数据；重建 `human_bc_final` | [数据管线与 v2.1 补量报告](audit/data_pipeline_v21_2026-12-16.md) |
 | 2026-12-14 | **v3 手工课程完成**：128 场（35 卡×2 + 17 遗物×2 + 弃牌/小刀/毒各 8），CPU 脚本 128/128 胜、109 零战损、全部 ≤3、128/128 焦点通过 | [v3 课程报告](audit/curriculum_v3_2026-12-14.md) |
@@ -106,6 +109,7 @@
 ## 文档入口
 
 - [审计与实验报告索引](audit/README.md)
+- [当前人类参考与行为基线（830局重算）](audit/human_data_830_stats_2026-12-19.md)
 - [数据管线与 v2.1 补量报告（当前）](audit/data_pipeline_v21_2026-12-16.md)
 - [v2 重训计划（历史执行记录）](audit/v2_retraining_plan_2026-12-12.md)
 - [卡牌奖励教师实验（方案 1/2）](audit/card_teacher_2026-12-13.md)
