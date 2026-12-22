@@ -26,17 +26,20 @@ ap.add_argument("--epochs", type=int, default=4)
 ap.add_argument("--max-batches", type=int, default=0)
 ap.add_argument("--batch", type=int, default=256)
 ap.add_argument("--lr", type=float, default=3e-4)
-ap.add_argument("--skip-weight", type=float, default=1.0)
-ap.add_argument("--target-weight", type=float, default=1.0)
+ap.add_argument("--skip-weight", type=float, default=4.0)
+ap.add_argument("--medium-weight", type=float, default=3.0)
+ap.add_argument("--low-weight", type=float, default=1.5)
 ap.add_argument("--other-card-weight", type=float, default=1.0)
 ap.add_argument("--soft-labels", action="store_true",
                 help="train toward the teacher distribution probs over slots (soft CE) instead of the one-hot best")
 ap.add_argument("--compact", action="store_true")
 ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
 a=ap.parse_args()
-TARGET_NAMES=["Footwork","Well-Laid Plans","Catalyst","Backflip","Acrobatics","Prepared","Tools of the Trade","Burst","Tactician","Grand Finale"]
+MEDIUM_NAMES=["Tactician","Acrobatics","Footwork"]
+LOW_NAMES=["Well-Laid Plans","Terror","Noxious Fumes","Backflip","Catalyst","Wraith Form"]
 def canon(s): return "".join(ch for ch in str(s or "").lower() if ch.isalnum())
-TARGETS={canon(x) for x in TARGET_NAMES}
+MEDIUM={canon(x) for x in MEDIUM_NAMES}
+LOW={canon(x) for x in LOW_NAMES}
 dev=torch.device(a.device)
 ck=torch.load(a.weights,map_location="cpu",weights_only=True)
 agent=EmbedAgent(**ck["model"]).to(dev); agent.load_state_dict(ck["agent"]); agent.eval()
@@ -45,7 +48,7 @@ params=[p for p in agent.parameters() if p.requires_grad]
 print("attn params", sum(p.numel() for p in params), flush=True)
 z=np.load(Path(a.select)/"select_states.npz"); obs=z["obs"]; mask=z["mask"].astype(bool)
 labels=[json.loads(l) for l in open(Path(a.select)/"labels.jsonl",encoding="utf-8")]
-keep=[]; ys=[]; sw=[]; soft=[]; counts={"target":0,"skip":0,"other":0,"retain":0}
+keep=[]; ys=[]; sw=[]; soft=[]; counts={"medium":0,"low":0,"skip":0,"other":0,"retain":0}
 for i,r in enumerate(labels):
     best=r.get("best") or []
     if r.get("task") in ("discard","retain","card") and len(best)==1:
@@ -56,8 +59,10 @@ for i,r in enumerate(labels):
                 sw.append(a.skip_weight); counts["skip"]+=1
             else:
                 k=cslots.index(y); card=canon(cards[k]) if k<len(cards) else ""
-                if card in TARGETS:
-                    sw.append(a.target_weight); counts["target"]+=1
+                if card in MEDIUM:
+                    sw.append(a.medium_weight); counts["medium"]+=1
+                elif card in LOW:
+                    sw.append(a.low_weight); counts["low"]+=1
                 else:
                     sw.append(a.other_card_weight); counts["other"]+=1
         else:
@@ -70,7 +75,8 @@ for i,r in enumerate(labels):
             else:
                 soft.append(([y], [1.0]))
 obs=obs[keep]; mask=mask[keep]; ys=np.asarray(ys,dtype=np.int64); sw=np.asarray(sw,dtype=np.float32)
-print("samples", len(ys), counts, "mean_w", float(sw.mean()), flush=True)
+print("samples", len(ys), "medium", sorted(MEDIUM_NAMES), "low", sorted(LOW_NAMES), counts,
+      "mean_w", float(sw.mean()), flush=True)
 opt=torch.optim.Adam(params,lr=a.lr); rng=np.random.default_rng(0); seen=0
 for ep in range(1,a.epochs+1):
     order=rng.permutation(len(ys)); tot=0.0; nb=0
