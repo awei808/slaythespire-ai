@@ -1,9 +1,11 @@
-"""OOC diagnostic: hp10@51M archive vs human Silent A20 heart wins.
+"""OOC diagnostic: hp10@51M archive vs the current human Silent A20 heart-win reference.
 
     python pack/ooc_diag.py
 
-Card preference is conditional on a non-skip reward screen (average = 1/3 for both sides), so the skip
-propensity does not leak into the per-card rates. Path counts are per run that completed the act.
+The human source is the current post-2020-11-30 dataset, filtered here to its 430 heart wins because this
+script compares a winning-human reference. Card preference is conditional on a non-skip reward screen
+(average = 1/3 for both sides), so the skip propensity does not leak into the per-card rates. Path counts are
+per run that completed the act.
 """
 import collections
 import json
@@ -162,7 +164,7 @@ def gaps(h, m, min_offers=10, top=40):
 def main():
     human, model = load_human(), load_model()
     h, m = stats(human, True), stats(model, False)
-    print(f"human Silent A20 wins {len(human)}   model real A20 runs {len(model)}")
+    print(f"human Silent A20 heart wins {len(human)}   model real A20 runs {len(model)}")
     print(f"\nskip: human {100*h['skips']/h['screens']:.1f}% ({h['skips']}/{h['screens']})   "
           f"model {100*m['skips']/m['screens']:.1f}% ({m['skips']}/{m['screens']})")
     print(f"screens/run {h['screens']/h['runs']:.2f} vs {m['screens']/m['runs']:.2f}; "

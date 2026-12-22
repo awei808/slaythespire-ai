@@ -1,9 +1,8 @@
 """Build combat scenarios from the agent's own full-run episodes, with a human per-encounter cost target.
 
-Human scenario states are late-game decks (the 1,557 wins are all heart wins); a policy fine-tuned on them
-does not transfer to the weak act-1 decks the full-run agent actually has.  This script takes the agent's own
-recorded fights (episodes.jsonl) and reconstructs the exact pre-fight deck/relics, then attaches the human
-average hp fraction for the same encounter and act.  It needs no human deck reconstruction.
+The current human source is the post-2020-11-30 Silent A20 dataset (830 runs, 430 wins). This script uses
+agent episodes to reconstruct the exact pre-fight deck/relics, then attaches the matching human reference.
+It needs no human deck reconstruction.
 
     python examples/silent_a20/ai_fights.py --episodes runs/silent_a20_human/episodes.jsonl \
         --out data/sts_human/final_2020_11_30/ai_fights_a20.jsonl

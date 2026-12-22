@@ -111,11 +111,11 @@ def bot_of(name):
 
 
 def load_runs(path):
-    """Load old columnar exports and the newer per-run JSON/JSONL files.
+    """Load the current per-run JSON/JSONL files and retain all records; callers choose the outcome filter.
 
-    Old ``A20runs.json`` is filtered to the Silent A20 heart wins used by the original pipeline.
-    New files (``*.run``, ``*.jsonl`` or a directory of them) are returned as-is; the caller decides
-    whether to keep losses and other ascensions.
+    Legacy ``A20runs.json`` is still accepted for historical compatibility and is filtered to the Silent A20
+    heart wins used by the original pipeline. The current default source is the post-2020-11-30 JSONL, where
+    losses are retained when ``--all-outcomes`` is supplied.
     """
     p = Path(path)
     if p.suffix.lower() in (".jsonl", ".jsonl.gz"):

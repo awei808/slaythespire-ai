@@ -4,7 +4,7 @@ cd /workspace/sts-lightspeed-toolkit
 export PYTHONPATH="$PWD/bindings:${PYTHONPATH:-}"
 PY=/usr/local/miniconda3/envs/py312/bin/python
 W=runs/silent_a20_combat_cards_46m_strat2m_cont/best.pt
-D=/workspace/data/sts_human/fights_a20.jsonl
+D=/workspace/data/sts_human/final_2020_11_30/fights_silent_a20.jsonl
 echo "=== all acts 200 $(date -u '+%F %T') ==="
 "$PY" examples/silent_a20/lowdamage_search.py --weights "$W" --data "$D" --scenarios 50 --max-hp-loss 5 --top-k 4 --turns 2 --out runs/lowdamage_labels_46m_strat_50.jsonl > runs/lowdamage_labels_46m_strat_50.log 2>&1
 tail -2 runs/lowdamage_labels_46m_strat_50.log

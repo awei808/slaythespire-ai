@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "source": "../data/sts_human/final_2020_11_30/human_runs_silent_a20.jsonl",
+ "source": "data/sts_human/final_2020_11_30/human_runs_silent_a20.jsonl",
  "source_sha256": "ead26471597c82b7139b9acdce5933361210106c5f6421789a7ea40ccf251f04",
  "min_build": "2020-11-30",
  "character": "THE_SILENT",

@@ -1,11 +1,12 @@
-"""Act-1 pre-boss behaviour: v2 40M and hp10@51M vs human Silent A20 heart wins.
+"""Act-1 pre-boss behaviour: historical model checkpoints vs current human Silent A20 data.
 
     python pack/act1_behavior.py
 
-Model episodes come from tools/behavior_eval.py (300 held-out D seeds, greedy A20); human runs from
-data/sts_human/A20runs.json (A20 Silent heart wins).  "Act 1 pre-boss" means floor <= 15; the floor-16 card
-reward is the boss reward and is excluded.  Per-run campfire/removal/shop/power counts use only runs that
-reached act 2, otherwise a death truncates the opportunities; conditional card-pick rates use every offer.
+Model episodes come from tools/behavior_eval.py (300 held-out D seeds, greedy A20); human runs come from
+`data/sts_human/final_2020_11_30/human_runs_silent_a20.jsonl` (all 830 post-2020-11-30 Silent A20 runs).
+"Act 1 pre-boss" means floor <= 15; the floor-16 card reward is the boss reward and is excluded. Human
+statistics include losses where the relevant opportunity was reached; the 430 Heart wins are a separate
+winning-human reference and are not used as the general behaviour denominator.
 """
 import ast
 import collections
@@ -110,10 +111,6 @@ def human_runs():
     for r in records:
         if r.get("character_chosen") != "THE_SILENT" or r.get("ascension_level") != 20:
             continue
-        if not r.get("victory") or r.get("floor_reached") != 57:
-            continue
-        if len(r.get("path_taken") or []) != 53 or len(r.get("current_hp_per_floor") or []) != 56:
-            continue
         out.append(r)
     return out
 
@@ -144,7 +141,7 @@ def human_stats(runs):
     st = new_stats()
     for r in runs:
         st["runs"] += 1
-        st["act1_runs"] += 1
+        st["act1_runs"] += int(float(r.get("floor_reached") or 0) >= 17)
         for c in r.get("card_choices") or []:
             if float(c.get("floor") or 99) > LAST_FLOOR:
                 continue
@@ -272,16 +269,18 @@ def main():
 
     lines = []
     add = lines.append
-    add("# 第一幕 Boss 前行为分析（2026-12-12）")
+    add("# 第一幕 Boss 前行为分析（830局重算，2026-12-19）")
     add("")
     add("口径：A20 静默猎手，greedy；**第一幕 Boss 前 = 楼层 ≤15**，楼层 16 的 Boss 奖励牌不计。")
-    add("人类为 A20 心脏胜局（1,557 局）；模型为 300 个 held-out D 种子（v2 40M、hp10@51M、reward2 Stage 1 各 300 局）。")
+    add("人类为当前版本全部 830 局 Silent A20（430 胜、400 负）；模型为 300 个 held-out D 种子（历史 v2 checkpoint，各 300 局）。人类行为分母不是 430 胜局 HP reference。")
+    add("")
+    add("> 本报告的人类侧由 `data/sts_human/final_2020_11_30/human_runs_silent_a20.jsonl` 重算；详细 all_830/wins_430 统计见 `audit/human_data_830_stats_2026-12-19.md`。模型行是历史 checkpoint 对照，不能当作当前模型评估。")
     add("")
     add("## 样本")
     add("")
-    add("| 数据 | 局数 | 到达第二幕 | 第一幕完成率 |")
+    add("| 数据 | 局数 | 到达第一幕终点 | 第一幕完成率 |")
     add("|---|---:|---:|---:|")
-    add(f"| 人类 A20 心脏胜局 | {h['runs']} | {h['act1_runs']} | 100% |")
+    add(f"| 人类 all_830 | {h['runs']} | {h['act1_runs']} | {100*h['act1_runs']/max(h['runs'],1):.1f}% |")
     for name, st in ms.items():
         add(f"| {name} | {st['runs']} | {st['act1_runs']} | {100*st['act1_runs']/max(st['runs'],1):.0f}% |")
     add("")
