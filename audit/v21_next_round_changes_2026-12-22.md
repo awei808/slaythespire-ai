@@ -1,6 +1,6 @@
 # v2.1 下一轮训练配置变更与可行性评估（2026-12-22）
 
-> 本文记录 2026-12-22 按用户指示完成的下一轮配置/代码变更与已有对局数据评估：终局牌组奖励、延迟收益目标屏分层干预、敌人退火缩放 5/6→9/10，以及状态文档同步。正式整局基线仍是 **Reward2 Stage2**（`runs/v2_reward2_a20_20m/weights.pt`，B1k 17.320 / D 17.787）；reward 刷牌 A/B（P0）按用户安排移到下一轮进行。当前总状态见 [PROGRESS.md](../PROGRESS.md)。
+> 本文记录 2026-12-22 按用户指示完成的下一轮配置/代码变更与已有对局数据评估：终局牌组奖励、延迟收益目标屏分层干预、敌人退火缩放 5/6→9/10，以及状态文档同步。正式整局基线仍是 **Reward2 Stage2**（`runs/v2_reward2_a20_20m/weights.pt`，B1k 17.320 / D 17.787）；reward 刷牌 A/B（P0）已于 2026-12-22 在 3080 Ti 收尾（见 [P0 A/B 收尾记录](v21_p0_reward_ab_completion_2026-12-22.md)）。当前总状态见 [PROGRESS.md](../PROGRESS.md)。
 
 ## 1. 终局牌组奖励参数
 
@@ -70,6 +70,6 @@
 
 ## 6. 下一轮建议顺序
 
-1. 下一轮先做 reward 刷牌 A/B（`config_v21_full.json` vs `config_v21_full_cards_progress.json`，仅 `r_cards_need_progress` 不同），补第二 seed、D300/B1k 与 D1599，仍以 D1599 超过 17.787 且 OOC 行为不退化作为晋升门禁。
+1. **reward 刷牌 A/B（P0）已收尾**：两 seed + D300/B1k/D1599 判定 `progress` 不优于 `base`，保持 `r_cards_need_progress=false`；见 [P0 A/B 收尾记录](v21_p0_reward_ab_completion_2026-12-22.md)。下一轮不再采用 `config_v21_full_cards_progress.json`。
 2. 使用更新后的 `config_v21_full.json`（含终局牌组奖励）与 `DeckAttention` 分层目标屏加权进行下一轮训练/评估，观察升级数、最终防御/打击数量、skip、目标牌聚合与平均战损；不要用硬 mask、战斗 merge 或 KL 战斗训练。
 3. 保持锁定规则：正式 `config_v21*` 新训练带 `--seed-file`，训练前核对 config/core/seed fingerprint 与 hash manifest。
