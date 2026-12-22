@@ -73,7 +73,7 @@ namespace sts {
         Random cardRng;
 
         int ascension = 0;
-        int modifier = 0;   // copied from GameContext: 0 = real game, 1 = enemies scaled by 5/6
+        int modifier = 0;   // copied from GameContext: 0 = real game, 1 = enemies scaled by 9/10
         Outcome outcome = Outcome::UNDECIDED;
         InputState inputState = InputState::EXECUTING_ACTIONS;
         CardSelectInfo cardSelectInfo;

@@ -269,7 +269,7 @@ def main():
     ap.add_argument("--no-start-share", action="store_true", help="every training run starts with the real starter deck")
     ap.add_argument("--modifier", action="store_true", default=None,
                     help="training-only enemy easing: each run gets modifier 1 (all enemy attack/HP/block/heal/summon "
-                         "stats x5/6) with probability 40%% early, annealed to 20%% at 100M. Evaluation is always vanilla. "
+                         "stats x9/10) with probability 40%% early, annealed to 20%% at 100M. Evaluation is always vanilla. "
                          "Default: config's 'modifier' (false)")
     ap.add_argument("--no-modifier", action="store_true",
                     help="turn the training-only enemy easing off even if the config or a resumed run has it on")

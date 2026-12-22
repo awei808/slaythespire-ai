@@ -216,7 +216,7 @@ struct VecEnv {
     double startShare;   // Env::randomStartCards: share of runs with extra cards, and at most how many
     int startMax;
     double thinShare;    // Env::randomStartThin: a further share of runs that start thin
-    double modifierShare;  // Env::randomModifier: share of runs whose enemies are scaled by 5/6 (training only)
+    double modifierShare;  // Env::randomModifier: share of runs whose enemies are scaled by 9/10 (training only)
     std::vector<CharacterClass> chars;   // per slot, kept across that slot's resets
     std::vector<Env> envs;
     std::vector<std::uint64_t> nextSeed;
@@ -599,7 +599,7 @@ PYBIND11_MODULE(sts_env, m) {
              py::arg("threads") = 1, py::arg("max_steps") = 0, py::arg("final_act") = true, py::arg("record") = true,
              py::arg("characters") = py::none(), py::arg("start_share") = 0.0, py::arg("start_max") = 0, py::arg("thin_share") = 0.0,
              py::arg("modifier_share") = 0.0)
-        .def("set_modifier_share", &VecEnv::setModifierShare, "anneal the share of new runs with enemies scaled by 5/6")
+        .def("set_modifier_share", &VecEnv::setModifierShare, "anneal the share of new runs with enemies scaled by 9/10")
         .def("set_seed_pool", &VecEnv::setSeedPool,
              "replace the FIFO pool of seeds that automatic resets use (until empty; reset() keeps its own seeds)")
         .def("seed_pool", &VecEnv::remainingSeedPool, "what is left of the seed pool")

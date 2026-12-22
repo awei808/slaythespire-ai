@@ -224,13 +224,13 @@ def main():
           f"{'ok' if legal.all() and close.all() else 'FAIL'}")
     ok &= bool(legal.all() and close.all())
 
-    # 4. modifier: enemy HP, attack intent and initial block scale by 5/6
+    # 4. modifier: enemy HP, attack intent and initial block scale by 9/10
     jaw = scenario("Jaw Worm", 0), scenario("Jaw Worm", 1)
     sphere = scenario("Spheric Guardian", 0), scenario("Spheric Guardian", 1)
     hp0, hp1 = jaw[0][0][1], jaw[1][0][1]
     dmg0, dmg1 = jaw[0][0][4], jaw[1][0][4]
     blk0, blk1 = sphere[0][0][3], sphere[1][0][3]
-    good = hp1 == hp0 * 5 // 6 and dmg1 == dmg0 * 5 // 6 and blk1 == blk0 * 5 // 6
+    good = hp1 == hp0 * 9 // 10 and dmg1 == dmg0 * 9 // 10 and blk1 == blk0 * 9 // 10
     print(f"modifier: Jaw Worm hp {hp0}->{hp1}, intent {dmg0}->{dmg1}; Spheric block {blk0}->{blk1}  "
           f"{'ok' if good else 'FAIL'}")
     ok &= good
@@ -242,12 +242,12 @@ def main():
     smash0, smash1 = smash_block(0, 0), smash_block(1, 0)
     smash20 = smash_block(1, 20)
     sur0, sur1 = surrounded_damage(0), surrounded_damage(1)
-    derived = (lag1[0] == lag0[0] * 5 // 6 and lag1[1] == lag0[1] * 5 // 6
-               and suck0 is not None and suck1 == suck0 * 5 // 6
-               and suck20_0 is not None and suck20_1 == suck20_0 * 5 // 6
+    derived = (lag1[0] == lag0[0] * 9 // 10 and lag1[1] == lag0[1] * 9 // 10
+               and suck0 is not None and suck1 == suck0 * 9 // 10
+               and suck20_0 is not None and suck20_1 == suck20_0 * 9 // 10
                and smash0 is not None and smash1 is not None
                and smash0[1] == smash0[0] and smash1[1] == smash1[0]
-               and smash20 is not None and smash20[1] == 99 * 5 // 6
+               and smash20 is not None and smash20[1] == 99 * 9 // 10
                and sur0 is not None and sur1 is not None and sur0[0] == sur0[1] and sur1[0] == sur1[1])
     print(f"derived scaling: Lagavulin block {lag0}->{lag1}, Suck heal A0 {suck0}->{suck1} "
           f"A20 {suck20_0}->{suck20_1}, SMASH damage/block A0 {smash0}->{smash1}, A20 fixed block {smash20}; "
@@ -258,7 +258,7 @@ def main():
     c0, c1 = summon_hps("Collector", 0), summon_hps("Collector", 1)
     a0, a1 = summon_hps("Automaton", 0, act=2), summon_hps("Automaton", 1, act=2)
     r0, r1 = summon_hps("Reptomancer", 0, act=3), summon_hps("Reptomancer", 1, act=3)
-    scaled = all(len(x) == len(y) and all(b[1] == a[1] * 5 // 6 for a, b in zip(x, y))
+    scaled = all(len(x) == len(y) and all(b[1] == a[1] * 9 // 10 for a, b in zip(x, y))
                  for x, y in ((c0, c1), (a0, a1), (r0, r1)))
     e0 = combat("Spheric Guardian", 0, deck=[STRIKE] * 10 + [DEFEND] * 10)
     e1 = combat("Spheric Guardian", 1, deck=[STRIKE] * 10 + [DEFEND] * 10)

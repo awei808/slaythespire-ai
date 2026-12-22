@@ -11,16 +11,16 @@
 
 using namespace sts;
 
-// Training modifier 1 scales every enemy stat by 5/6: attack damage, HP, block gain, healing and spawned monsters.
+// Training modifier 1 scales every enemy stat by 9/10 (a 10% easing): attack damage, HP, block gain, healing and spawned monsters.
 // Modifier 0 is the real game and leaves every formula untouched (integer arithmetic here, float for attacks).
 static int scaledStat(int amount, const BattleContext &bc) {
-    return bc.modifier == 1 ? amount * 5 / 6 : amount;
+    return bc.modifier == 1 ? amount * 9 / 10 : amount;
 }
 
 void Monster::scaleHpForModifier(const BattleContext &bc) {
     if (bc.modifier != 1) return;
-    maxHp = std::max(1, maxHp * 5 / 6);
-    curHp = curHp > 0 ? std::min(std::max(1, curHp * 5 / 6), maxHp) : 0;
+    maxHp = std::max(1, maxHp * 9 / 10);
+    curHp = curHp > 0 ? std::min(std::max(1, curHp * 9 / 10), maxHp) : 0;
 }
 
 void Monster::setRandomHp(Random &hpRng, bool higherHp) {
@@ -668,7 +668,7 @@ int Monster::calculateDamageToPlayer(const BattleContext &bc, int baseDamage) co
     }
 
     if (bc.modifier == 1) {   // before Intangible: an intangible hit still deals its 1
-        damage *= 5.0f / 6.0f;
+        damage *= 9.0f / 10.0f;
     }
 
     if (p.hasStatus<PS::INTANGIBLE>()) {
@@ -698,7 +698,7 @@ int Monster::calculateAttackDamageToPlayer(const BattleContext &bc, int baseDama
         damage = static_cast<float>(static_cast<int>(damage * 1.5f));
     }
     if (bc.modifier == 1) {   // before Intangible: an intangible hit still deals its 1
-        damage *= 5.0f / 6.0f;
+        damage *= 9.0f / 10.0f;
     }
     if (p.hasStatus<PS::INTANGIBLE>()) {
         damage = std::min(damage, static_cast<float>(1));

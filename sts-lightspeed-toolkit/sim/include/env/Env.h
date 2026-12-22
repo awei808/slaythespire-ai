@@ -93,7 +93,7 @@ namespace sts::env {
     struct Episode {
         std::uint64_t seed = 0;
         int ascension = 0;
-        int modifier = 0;                    // 0 = real game, 1 = enemies scaled by 5/6 (training option)
+        int modifier = 0;                    // 0 = real game, 1 = enemies scaled by 9/10 (training option)
         bool finalAct = true;
         CharacterClass character = CharacterClass::IRONCLAD;
         std::vector<std::uint8_t> actions;   // env action indices, in order: (seed, ascension, final act, actions) is the run
@@ -170,7 +170,7 @@ namespace sts::env {
         static std::vector<CardId> randomStartCards(std::uint64_t seed, CharacterClass character, double share, int maxCards);
         static bool randomStartThin(std::uint64_t seed, double share, double thinShare);
         // Training option: a deterministic function of the run seed alone. With probability ``share`` the run gets
-        // modifier 1 (enemies at 5/6); otherwise 0. Evaluation passes share 0, so it is always the real game there.
+        // modifier 1 (enemies at 9/10); otherwise 0. Evaluation passes share 0, so it is always the real game there.
         static int randomModifier(std::uint64_t seed, double share);
         [[nodiscard]] bool done() const { return gc.outcome != GameOutcome::UNDECIDED; }
         [[nodiscard]] bool won() const { return gc.outcome == GameOutcome::PLAYER_VICTORY; }
