@@ -4,7 +4,7 @@
 
 ## 1. 终局牌组奖励参数
 
-`examples/silent_a20/config_v21_full.json` 新增以下终局项（`config_v21_full_cards_progress.json` 同步加入，仅保留 `r_cards_need_progress: true` 这一差异）。按用户同日后续决定，五个键在初版参数基础上**统一乘以 1.5**（`config_v21_full.json` SHA256 `e32d8691…`，`config_v21_full_cards_progress.json` SHA256 `9893ae2e…`）：
+`examples/silent_a20/config_v21_full.json` 新增以下终局项（`config_v21_full_cards_progress.json` 同步加入，仅保留 `r_cards_need_progress: true` 这一差异）。按用户同日后续决定，五个键在初版参数基础上**统一乘以 1.5**（`config_v21_full.json` SHA256 `ffd0c266…`，`config_v21_full_cards_progress.json` SHA256 `0153f4e2…`）：
 
 | 配置键 | 值（×1.5 后） | 触发时机与含义 |
 |---|---:|---|
