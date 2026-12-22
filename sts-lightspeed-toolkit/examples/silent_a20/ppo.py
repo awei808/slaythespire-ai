@@ -5,6 +5,7 @@ import torch
 from sts_rl import N_ACTIONS, OBS_SIZE
 
 from agent import L, no_unpick, quantize, token_keep
+from combat_aux import incoming_damage_target, sample_aux_batch
 from rollout import Rollout, returns
 from tree import Tree
 
@@ -48,7 +49,7 @@ def slices(n, tc, micro, budget):
 
 
 def update(agent, opt, ro, adv, vt, tr, micro, amp, device, compact=False, budget=0, graphs=None,
-           bc_prior=None, bc_beta=0.0, prior=None):
+           bc_prior=None, bc_beta=0.0, prior=None, aux_data=None, aux_batch=256):
     """``epochs`` PPO passes over the rollout, in minibatches gathered from ``micro`` samples at a time (the minibatch
     is the optimizer's batch; a micro-batch is what fits next to the activations). The advantages are normalised over
     the rollout. compact: leave out the empty token slots (the same output), alike states in one micro-batch, at most
@@ -63,7 +64,17 @@ def update(agent, opt, ro, adv, vt, tr, micro, amp, device, compact=False, budge
     obs, mask = ro.obs.reshape(N, OBS_SIZE), ro.mask.reshape(N, N_ACTIONS)
     key, tc = batch_key(ro) if compact else (None, None)
     clip = tr["clip"]
-    sums, total = torch.zeros(5, device=device), 0
+    dmg_w = float(tr.get("aux_dmg_weight", 0.0) or 0.0)
+    hp_w = float(tr.get("aux_hp_weight", 0.0) or 0.0)
+    aux_active = bool(dmg_w > 0 or hp_w > 0)
+    if aux_active:
+        if not getattr(agent, "combat_heads", False):
+            raise ValueError("aux weights need a model built with combat_heads=True")
+        if graphs is not None:
+            raise ValueError("combat auxiliary heads need the eager update path (--no-graphs)")
+        if hp_w > 0 and aux_data is None:
+            raise ValueError("aux_hp_weight needs human combat aux data")
+    sums, aux_sums, total = torch.zeros(5, device=device), torch.zeros(2, device=device), 0
     tokens, smallest, batches = 0, N, 0
     for _ in range(tr["epochs"]):
         perm = torch.randperm(N, device=device)
@@ -87,6 +98,7 @@ def update(agent, opt, ro, adv, vt, tr, micro, amp, device, compact=False, budge
                     lp = bc_prior.log_prior(oi, mask[i])
                 else:
                     lp = None
+                dmg_pred = None
                 if graphs is not None:
                     logits, v = graphs(o, m, keep)
                     if lp is not None:
@@ -95,7 +107,10 @@ def update(agent, opt, ro, adv, vt, tr, micro, amp, device, compact=False, budge
                     ent = -(logp.exp() * logp).sum(-1)          # 0 x -1e9 is 0: the masked actions add nothing
                 else:
                     with torch.autocast("cuda", dtype=torch.bfloat16, enabled=amp and device.type == "cuda"):
-                        dist, v = agent.dist_value(o, m, keep=keep)
+                        if aux_active and dmg_w > 0:
+                            dist, v, dmg_pred, _post_pred = agent.dist_value_aux(o, m, keep=keep)
+                        else:
+                            dist, v = agent.dist_value(o, m, keep=keep)
                     logits = dist.logits.float() + (bc_beta * lp if lp is not None else 0.0)
                     logp = torch.log_softmax(logits, -1)
                     ent, v = -(logp.exp() * logp).sum(-1), v.float()
@@ -104,14 +119,41 @@ def update(agent, opt, ro, adv, vt, tr, micro, amp, device, compact=False, budge
                 ratio = (new - old).exp()
                 pg = -torch.minimum(ratio * a, ratio.clamp(1 - clip, 1 + clip) * a).mean()
                 vl = ((v - vt[b]) ** 2).mean()
-                (pg + 0.5 * tr["vf"] * vl - tr["ent"] * ent.mean()).mul_(len(b) / len(mb)).backward()
+                loss = pg + 0.5 * tr["vf"] * vl - tr["ent"] * ent.mean()
+                aux_d = torch.zeros((), device=device)
+                aux_h = torch.zeros((), device=device)
+                if aux_active:
+                    if dmg_w > 0:
+                        # Score this turn's visible enemy attack fraction (minus current block) on rollout states.
+                        target_np = incoming_damage_target(oi)
+                        battle_np = (oi[:, 7] > 0).astype(np.float32)
+                        if battle_np.sum() > 0:
+                            tgt = torch.as_tensor(target_np, device=device)
+                            bm = torch.as_tensor(battle_np, device=device)
+                            aux_d = ((dmg_pred - tgt) ** 2 * bm).sum() / bm.sum().clamp(min=1)
+                            loss = loss + dmg_w * aux_d
+                    if aux_data is not None and (dmg_w > 0 or hp_w > 0):
+                        # Human combat data: pre-fight states -> incoming damage target and post-fight HP target.
+                        o_a, m_a, keep_a, t_d, t_p = sample_aux_batch(aux_data, aux_batch, compact, device)
+                        d_a, p_a = agent.combat_aux(o_a, keep=keep_a)
+                        if dmg_w > 0:
+                            ld = ((d_a - t_d) ** 2).mean()
+                            aux_d = aux_d + ld
+                            loss = loss + dmg_w * ld
+                        if hp_w > 0:
+                            aux_h = ((p_a - t_p) ** 2).mean()
+                            loss = loss + hp_w * aux_h
+                loss.mul_(len(b) / len(mb)).backward()
                 with torch.no_grad():   # what the pass saw, each micro-batch at its weight in the minibatch
                     sums += len(b) * torch.stack((pg, vl, ent.mean(), (old - new).mean(),
                                                   ((ratio - 1).abs() > clip).float().mean()))
+                    aux_sums[0] += len(b) * aux_d
+                    aux_sums[1] += len(b) * aux_h
                 total += len(b)
             torch.nn.utils.clip_grad_norm_(agent.parameters(), 0.5)
             opt.step()
-    return (sums / total).tolist() + [tokens / total, smallest, total / batches]
+    return ((sums / total).tolist() + [tokens / total, smallest, total / batches,
+                                        float(aux_sums[0] / total), float(aux_sums[1] / total)])
 
 
 def macro_update(agent, opt_w, ro, device, compact=False, epochs=1, batch=512):

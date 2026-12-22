@@ -716,7 +716,7 @@ class EmbedAgent(nn.Module):
 
     def __init__(self, hidden=1024, shared=False, attn=False, card_vec=CARD_VEC, hand_set=False, choice_set=False,
                  potion_set=False, transformer=False, d_model=256, n_layers=4, n_heads=4, ff_mult=4, dropout=0.0,
-                 card_extra=None, select_head=False):
+                 card_extra=None, select_head=False, combat_heads=False):
         super().__init__()
         self.norm = RunningNorm(OBS_SIZE)
         assert attn or not choice_set, "choice_set: offered cards are scored by the attention head"
@@ -751,6 +751,18 @@ class EmbedAgent(nn.Module):
         # supervised loss on CARD_SELECT screens (train.py --select-data); not used by the PPO action head yet.
         self.select = (nn.Sequential(nn.Linear(int(self.pi_enc.choice_row[0].out_features) + body_size, 64),
                                      nn.ReLU(), nn.Linear(64, 1)) if select_head else None)
+        # Auxiliary combat heads (train.py --aux-* weights): scalar predictions of this turn's unblocked
+        # incoming attack fraction and the post-fight HP fraction. They read the shared policy trunk and
+        # are trained by auxiliary losses only; they do not take part in the action distribution.
+        self.combat_heads = bool(combat_heads)
+        self.dmg = self.post_hp = None
+        if self.combat_heads:
+            def aux_head():
+                h = nn.Sequential(nn.Linear(body_size, 64), nn.ReLU(), nn.Linear(64, 1))
+                nn.init.orthogonal_(h[2].weight, 0.01)
+                nn.init.zeros_(h[2].bias)
+                return h
+            self.dmg, self.post_hp = aux_head(), aux_head()
         nn.init.orthogonal_(self.pi.weight, 0.01)
         nn.init.zeros_(self.pi.bias)
         nn.init.orthogonal_(self.v.weight, 1.0)
@@ -823,6 +835,41 @@ class EmbedAgent(nn.Module):
             ev = e if self.v_enc is self.pi_enc else self.v_enc(obs, z)
             v = self.v(self._body(self.v_body, self.v_enc, ev, obs, z, keep)).squeeze(-1)
         return self._dist(e, mask, obs, z, body=body, keep=keep), v
+
+    def combat_aux(self, obs, keep=None, detach_body=False):
+        """(dmg_pred, post_hp_pred) for a batch of full observations; each in [0, 1]."""
+        if not self.combat_heads:
+            raise RuntimeError("model was built without combat_heads=True")
+        if detach_body:
+            with torch.no_grad():
+                z = self._z(obs)
+                e = self.pi_enc(obs, z)
+                body = self._body(self.pi_body, self.pi_enc, e, obs, z, keep)
+        else:
+            z = self._z(obs)
+            e = self.pi_enc(obs, z)
+            body = self._body(self.pi_body, self.pi_enc, e, obs, z, keep)
+        return torch.sigmoid(self.dmg(body)).squeeze(-1), torch.sigmoid(self.post_hp(body)).squeeze(-1)
+
+    def dist_value_aux(self, obs, mask, keep=None):
+        """``dist_value`` plus the two auxiliary combat predictions from the same trunk forward.
+
+        Used by ``ppo.update`` when the combat auxiliary losses are active, so the policy/value forward is
+        shared with the auxiliary heads instead of running the trunk a second time.
+        """
+        if not self.combat_heads:
+            raise RuntimeError("model was built without combat_heads=True")
+        z = self._z(obs)
+        e = self.pi_enc(obs, z)
+        body = self._body(self.pi_body, self.pi_enc, e, obs, z, keep)
+        if self.v_enc is self.pi_enc and self.v_body is self.pi_body:
+            v = self.v(body).squeeze(-1)
+        else:
+            ev = e if self.v_enc is self.pi_enc else self.v_enc(obs, z)
+            v = self.v(self._body(self.v_body, self.v_enc, ev, obs, z, keep)).squeeze(-1)
+        dist = self._dist(e, mask, obs, z, body=body, keep=keep)
+        return (dist, v, torch.sigmoid(self.dmg(body)).squeeze(-1),
+                torch.sigmoid(self.post_hp(body)).squeeze(-1))
 
     def dist_value_static(self, obs, mask, keep):
         """``dist_value`` for one fixed token layout: every head scores all of its slots and masks, there is no

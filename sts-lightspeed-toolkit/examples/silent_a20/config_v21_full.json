@@ -16,7 +16,8 @@
   "n_heads": 4,
   "ff_mult": 4,
   "card_extra": "card_facts_extra_v2.npy",
-  "select_head": true
+  "select_head": true,
+  "combat_heads": true
  },
  "training": {
   "n_envs": 2048,
@@ -70,6 +71,9 @@
   "r_deck_strike_up": -0.03,
   "r_deck_defend": 0.0075,
   "r_deck_defend_up": 0.015,
-  "r_deck_upgraded": 0.0075
+  "r_deck_upgraded": 0.0075,
+  "aux_dmg_weight": 0.02,
+  "aux_hp_weight": 0.02,
+  "aux_batch": 256
  }
 }

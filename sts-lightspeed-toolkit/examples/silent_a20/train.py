@@ -38,10 +38,12 @@ import torch
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 LOCKED_FULL_CONFIG = HERE / "config_v21_full.json"
+DEFAULT_COMBAT_AUX = ROOT.parent / "data" / "sts_human" / "final_2020_11_30" / "combat_aux_human_v21.npz"
 sys.path.insert(0, str(HERE))
 from sts_rl import RewardConfig, RunArchive, RunStats, StsVecEnv  # noqa: E402
 
 from agent import ACT_CHOICE, EmbedAgent, no_unpick, token_keep  # noqa: E402
+from combat_aux import load_combat_aux_data  # noqa: E402
 from graphs import GraphedPolicy  # noqa: E402
 from ooc import CardPrior, OOC, SoftBCPrior  # noqa: E402
 from ppo import macro_update, selftest, update  # noqa: E402
@@ -340,6 +342,14 @@ def main():
                          "and other policy heads so out-of-combat and combat behaviour cannot drift")
     ap.add_argument("--select-repeats", type=int, default=1,
                     help="select-data SGD updates per select-every iteration (1 = legacy single update)")
+    ap.add_argument("--combat-aux-data", default=str(DEFAULT_COMBAT_AUX),
+                    help="NPZ of human-fight pre-states/targets from tools/build_combat_aux_data.py; '' disables")
+    ap.add_argument("--aux-dmg-weight", type=float, default=None,
+                    help="override training.aux_dmg_weight (incoming attack fraction auxiliary MSE)")
+    ap.add_argument("--aux-hp-weight", type=float, default=None,
+                    help="override training.aux_hp_weight (post-fight HP fraction auxiliary MSE)")
+    ap.add_argument("--aux-batch", type=int, default=None,
+                    help="override training.aux_batch (human aux states sampled per PPO micro-batch)")
     for key, kind in (("n-envs", int), ("rollout", int), ("epochs", int), ("minibatch", int), ("lr", float), ("gamma", float),
                       ("lam", float), ("clip", float), ("ent", float), ("vf", float)):
         ap.add_argument("--" + key, type=kind, default=None, help="overrides config.json")
@@ -389,6 +399,10 @@ def main():
     for key in ("n_envs", "rollout", "epochs", "minibatch", "lr", "gamma", "lam", "clip", "ent", "vf"):
         if getattr(a, key) is not None:
             tr[key] = getattr(a, key)
+    for key, val in (("aux_dmg_weight", a.aux_dmg_weight), ("aux_hp_weight", a.aux_hp_weight),
+                     ("aux_batch", a.aux_batch)):
+        if val is not None:
+            tr[key] = val
     micro, eval_runs, log_every = a.micro, a.eval_runs, a.log_every
     if a.smoke:
         tr.update(n_envs=256, rollout=8, minibatch=512)
@@ -444,6 +458,20 @@ def main():
     def log(row):
         logf.write(json.dumps(row) + "\n")
 
+    aux_dmg_w = float(tr.get("aux_dmg_weight", 0.0) or 0.0)
+    aux_hp_w = float(tr.get("aux_hp_weight", 0.0) or 0.0)
+    aux_active = bool(aux_dmg_w > 0 or aux_hp_w > 0)
+    aux_path = str(a.combat_aux_data or "").strip()
+    aux_data = None
+    if aux_active:
+        if not cfg["model"].get("combat_heads"):
+            ap.error("aux_dmg_weight/aux_hp_weight need config model.combat_heads=true")
+        if aux_hp_w > 0 and (not aux_path or not Path(aux_path).is_file()):
+            ap.error(f"--combat-aux-data is required for aux_hp_weight: {aux_path!r}; "
+                     "run tools/build_combat_aux_data.py first")
+        if aux_path and Path(aux_path).is_file():
+            aux_data = load_combat_aux_data(aux_path)
+            print(f"combat aux data: {aux_data['obs'].shape[0]} human-fight states from {aux_path}", flush=True)
     agent = EmbedAgent(**cfg["model"]).to(device)
     opt = torch.optim.Adam(agent.parameters(), lr=tr["lr"], eps=1e-5)
     opt_w = torch.optim.Adam(agent.w.parameters(), lr=a.w_lr, eps=1e-5) if a.w_every > 0 else None
@@ -459,7 +487,10 @@ def main():
               if (sel is not None and a.select_bc > 0) else None)
     if a.select_bc_attn_only:
         print("policy BC updates DeckAttention only (shared trunk/heads frozen)", flush=True)
-    graphs = GraphedPolicy(agent, amp) if (a.compact and not a.no_graphs and device.type == "cuda") else None
+    graphs = (GraphedPolicy(agent, amp) if (a.compact and not a.no_graphs and device.type == "cuda"
+                                            and not aux_active) else None)
+    if aux_active and a.compact and not a.no_graphs and device.type == "cuda":
+        print("combat aux heads use the eager update path (CUDA graphs disabled)", flush=True)
     step, resets = 0, 0
     resumed_seed_state, resumed_seed_file = None, None
     asc = None if a.ascension is None else int(a.ascension)
@@ -477,8 +508,17 @@ def main():
         print(f"resumed at {step:,} steps", flush=True)
     elif a.init:
         ck = torch.load(Path(a.init), map_location=device, weights_only=True)
-        agent.load_state_dict(ck["agent"])
-        print(f"initialised from {a.init} at step 0", flush=True)
+        res = agent.load_state_dict(ck["agent"], strict=False)
+        bad_missing = [k for k in res.missing_keys
+                       if not (k.startswith("dmg.") or k.startswith("post_hp."))]
+        if res.unexpected_keys or bad_missing:
+            raise SystemExit(f"--init {a.init}: unexpected keys {res.unexpected_keys[:5]}, "
+                             f"missing non-aux keys {bad_missing[:5]}")
+        if res.missing_keys:
+            print(f"initialised from {a.init} at step 0 (new combat heads initialised: "
+                  f"{', '.join(res.missing_keys)})", flush=True)
+        else:
+            print(f"initialised from {a.init} at step 0", flush=True)
     if asc is None:
         asc = int(cfg["ascension"])
     if not 0 <= asc <= 20:
@@ -557,6 +597,10 @@ def main():
         "select_bc_attn_only": bool(a.select_bc_attn_only),
         "select_repeats": a.select_repeats,
         "card_extra_sha256": file_sha256(HERE / card_extra) if card_extra else None,
+        "aux_dmg_weight": aux_dmg_w,
+        "aux_hp_weight": aux_hp_w,
+        "aux_batch": int(tr.get("aux_batch", 256) or 256),
+        "aux_data_sha256": file_sha256(aux_path) if aux_data is not None else None,
     }
     if saved_tcfg is not None:
         saved_fp = saved_tcfg.get("fingerprint")
@@ -676,7 +720,8 @@ def main():
             while True:      # a micro-batch that does not fit is halved (the few optimizer steps taken are repeated)
                 try:
                     m = update(agent, opt, ro, adv, vt, tr, micro, amp, device, compact=a.compact, budget=a.token_budget,
-                               graphs=graphs, bc_prior=bc_prior, bc_beta=a.bc_prior, prior=ro.prior)
+                               graphs=graphs, bc_prior=bc_prior, bc_beta=a.bc_prior, prior=ro.prior,
+                               aux_data=aux_data, aux_batch=int(tr.get("aux_batch", 256) or 256))
                     break
                 except torch.cuda.OutOfMemoryError:
                     opt.zero_grad(set_to_none=True)
@@ -744,6 +789,9 @@ def main():
                 row["select_loss"] = float(sel_loss)
             if bc_loss is not None:
                 row["select_bc_loss"] = float(bc_loss)
+            if len(m) >= 9 and (aux_dmg_w or aux_hp_w):
+                row["aux_dmg_mse"] = float(m[8])
+                row["aux_hp_mse"] = float(m[9])
             if opt_w is not None:
                 row["w_n"] = int(ro.w_mask.sum())
                 if w_mae is not None:
