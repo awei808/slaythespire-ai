@@ -10,6 +10,7 @@ Run from sts-lightspeed-toolkit/. Checks:
   * config_v21_full.json and config_v21_combat.json carry the locked model/reward/training
     values, and r_human_hp_by_floor equals the rebuilt human reference.
 """
+import hashlib
 import json
 from pathlib import Path
 
@@ -152,7 +153,32 @@ def check_configs():
     print("locked configs: full=v2+reward2, combat=min-loss v3.1 mix ok")
 
 
+def _sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def check_hashes():
+    """Pin every v2.1 input (human/combat data, splits, seeds, locked configs, reference) to its recorded SHA256."""
+    manifest = HUMAN / "v21_inputs_manifest.json"
+    assert manifest.is_file(), "v21 input hash manifest missing"
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    files = data.get("files") or {}
+    assert files, "v21 input hash manifest has no files"
+    root = ROOT.parent
+    for rel, meta in files.items():
+        p = root / rel
+        assert p.is_file(), f"hash manifest file missing: {rel}"
+        got = _sha256(p)
+        assert got == meta.get("sha256"), f"hash mismatch for {rel}: {got} != {meta.get('sha256')}"
+    print("v21 input hashes: %d files match %s" % (len(files), manifest.name))
+
+
 def main():
+    check_hashes()
     check_human()
     check_split(HUMAN / "combat_v21_mix_split.json", HUMAN / "combat_v21_mix.jsonl")
     check_split(HUMAN / "combat_v21_mix_v31_split.json", HUMAN / "combat_v21_mix_v31.jsonl", expect_curriculum=True)

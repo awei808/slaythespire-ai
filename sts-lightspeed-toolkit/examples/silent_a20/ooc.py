@@ -261,9 +261,10 @@ class SoftBCPrior:
     """Human BC as a KL-style soft prior on out-of-combat choices: card rewards and campfires. ``log_prior`` is 0 on
     every other screen and action, so adding ``beta * log_prior`` to the policy logits changes only those choices."""
 
-    def __init__(self, card_path, campfire_path, device):
+    def __init__(self, card_path, campfire_path, device, campfire_scale=1.0):
         self.card = CardPrior(card_path, device, top=1) if card_path else None
         self.campfire = CampfirePrior(campfire_path, device) if campfire_path else None
+        self.campfire_scale = float(campfire_scale)
         self.device = device
 
     def log_prior(self, o, mask):
@@ -273,7 +274,7 @@ class SoftBCPrior:
         if self.card is not None:
             out += self.card.log_prior(o, mask)
         if self.campfire is not None:
-            out += self.campfire.log_prior(o, mask)
+            out += self.campfire_scale * self.campfire.log_prior(o, mask)
         return torch.as_tensor(out, device=self.device)
 
 

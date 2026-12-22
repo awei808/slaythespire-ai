@@ -87,6 +87,42 @@ def load_seed_file(name):
     return seeds, hashlib.sha256(raw).hexdigest()
 
 
+def file_sha256(path):
+    """SHA256 of a file, or None when the path is empty/missing (so old runs without a prior stay resumable)."""
+    if not path:
+        return None
+    p = Path(path)
+    if not p.is_file():
+        return None
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def dir_sha256(path):
+    """Content hash of a directory tree (relative file names + each file's SHA256), or None if missing."""
+    if not path:
+        return None
+    p = Path(path)
+    if not p.is_dir():
+        return None
+    h = hashlib.sha256()
+    for f in sorted(x for x in p.rglob("*") if x.is_file()):
+        h.update(str(f.relative_to(p)).encode("utf-8"))
+        h.update(bytes.fromhex(file_sha256(f) or ""))
+    return h.hexdigest()
+
+
+def core_version():
+    p = ROOT / "sim" / "CORE_VERSION"
+    if not p.is_file():
+        return None
+    lines = [x.strip() for x in p.read_text(encoding="utf-8").splitlines() if x.strip() and not x.lstrip().startswith("#")]
+    return lines[-1] if lines else None
+
+
 def seed_resume_plan(seeds, n, state):
     """What ``--resume --seed-file`` starts the slots with: (reset seeds, pool, next fallback seeds or None, mode).
 
@@ -283,6 +319,8 @@ def main():
                     help="human BC card checkpoint for --bc-prior")
     ap.add_argument("--bc-campfire", default=str(HERE.parents[1] / "runs" / "human_bc_final" / "campfire.pt"),
                     help="human BC campfire checkpoint for --bc-prior")
+    ap.add_argument("--bc-campfire-scale", type=float, default=1.0,
+                    help="multiplier on the campfire part of the --bc-prior log-prior (separate campfire upgrade target)")
     ap.add_argument("--w-every", type=int, default=0,
                     help="iterations between auxiliary macro-W updates (0 = off). W predicts the final floor from "
                          "out-of-combat states of runs that ended in the rollout")
@@ -295,8 +333,13 @@ def main():
     ap.add_argument("--select-batch", type=int, default=64)
     ap.add_argument("--select-lr", type=float, default=3e-4)
     ap.add_argument("--select-bc", type=float, default=0.0,
-                    help="weight of a policy cross-entropy on the select states (scripted RETAIN/DISCARD labels); "
+                    help="weight of a policy cross-entropy on the select states (scripted RETAIN/DISCARD/card labels); "
                          "0 = only the auxiliary select head is trained")
+    ap.add_argument("--select-bc-attn-only", action="store_true",
+                    help="policy BC updates only the DeckAttention choice scorer, freezing the shared encoder/trunk "
+                         "and other policy heads so out-of-combat and combat behaviour cannot drift")
+    ap.add_argument("--select-repeats", type=int, default=1,
+                    help="select-data SGD updates per select-every iteration (1 = legacy single update)")
     for key, kind in (("n-envs", int), ("rollout", int), ("epochs", int), ("minibatch", int), ("lr", float), ("gamma", float),
                       ("lam", float), ("clip", float), ("ent", float), ("vf", float)):
         ap.add_argument("--" + key, type=kind, default=None, help="overrides config.json")
@@ -324,8 +367,9 @@ def main():
         fire = a.bc_campfire if Path(a.bc_campfire).exists() else None
         if card is None and fire is None:
             ap.error("--bc-prior needs at least one of --bc-card / --bc-campfire")
-        bc_prior = SoftBCPrior(card, fire, device)
-        print(f"human OOC soft prior: beta {a.bc_prior:g}, card {card}, campfire {fire}", flush=True)
+        bc_prior = SoftBCPrior(card, fire, device, campfire_scale=a.bc_campfire_scale)
+        print(f"human OOC soft prior: beta {a.bc_prior:g}, campfire scale {a.bc_campfire_scale:g}, "
+              f"card {card}, campfire {fire}", flush=True)
     if device.type == "cuda" and 0 < a.mem_cap < 1:
         try:
             torch.cuda.set_per_process_memory_fraction(a.mem_cap, torch.cuda.current_device())
@@ -354,12 +398,15 @@ def main():
         tr.update(start_share=0.0, start_max=0, thin_share=0.0)
     # A resumed run is locked to the model/training/reward config it was started with. Refuse silent config drift
     # (e.g. edited r_human_hp_by_floor or reward keys) instead of mixing old logp/reward definitions.
+    saved_tcfg = None
     if a.resume and (Path(a.out) / "train_config.json").is_file():
         saved_tcfg = json.loads((Path(a.out) / "train_config.json").read_text(encoding="utf-8"))
         changed = [k for k in sorted(set(saved_tcfg.get("model", {})) | set(cfg["model"]))
                    if saved_tcfg.get("model", {}).get(k) != cfg["model"].get(k)]
         changed += [k for k in sorted(set(saved_tcfg.get("training", {})) | set(tr))
                     if saved_tcfg.get("training", {}).get(k) != tr.get(k)]
+        if saved_tcfg.get("config", {}).get("sha256") not in (None, cfg_meta["sha256"]):
+            changed.append("config.sha256")
         if changed:
             ap.error("--resume: config drift vs " + str(Path(a.out) / "train_config.json")
                      + f" in {changed}; use the original --config or start a new --out")
@@ -404,8 +451,14 @@ def main():
     if sel is not None and agent.select is None:
         ap.error("--select-data needs a config with model.select_head=true")
     sel_opt = torch.optim.Adam(agent.select.parameters(), lr=a.select_lr, eps=1e-5) if sel is not None else None
-    bc_opt = (torch.optim.Adam(agent.parameters(), lr=a.select_lr, eps=1e-5)
+    if sel is not None and a.select_bc > 0 and a.select_bc_attn_only and agent.attn is None:
+        ap.error("--select-bc-attn-only needs a model with choice_set/DeckAttention")
+    bc_params = (agent.attn.parameters() if (a.select_bc_attn_only and agent.attn is not None)
+                 else agent.parameters())
+    bc_opt = (torch.optim.Adam(bc_params, lr=a.select_lr, eps=1e-5)
               if (sel is not None and a.select_bc > 0) else None)
+    if a.select_bc_attn_only:
+        print("policy BC updates DeckAttention only (shared trunk/heads frozen)", flush=True)
     graphs = GraphedPolicy(agent, amp) if (a.compact and not a.no_graphs and device.type == "cuda") else None
     step, resets = 0, 0
     resumed_seed_state, resumed_seed_file = None, None
@@ -459,8 +512,90 @@ def main():
     elif a.resume and resumed_seed_state is not None:
         ap.error("this run was trained with --seed-file; pass the same --seed-file to resume (resuming without it "
                  "would silently switch to the run_seed(--seed + 1000*resets, i) schedule)")
+    # Formal runs of the locked full config must use an explicit seed pool: the legacy run_seed(--seed + ...)
+    # schedule cannot be tied to the v2.1 train/held-out split.  --smoke and --config '' stay as test/legacy paths.
+    if (cfg_path.name.startswith("config_v21") and not a.smoke and not a.resume
+            and seed_file is None):
+        ap.error("formal training with config_v21_full.json requires --seed-file (the locked fullrun train pool "
+                 "or a cycled/locked file); use --smoke or --config '' only for non-formal tests")
+    card_extra = cfg["model"].get("card_extra")
+    fingerprint = {
+        "config_sha256": cfg_meta["sha256"],
+        "core_version": core_version(),
+        "ascension": asc,
+        "eval_ascensions": eval_ascs,
+        "seed": a.seed,
+        "seed_file_sha256": (seed_file_meta or {}).get("sha256"),
+        "tree_k": a.tree_k,
+        "tree_every": a.tree_every,
+        "every_ooc": a.every_ooc,
+        "every_normal": a.every_normal,
+        "every_elite": a.every_elite,
+        "every_boss": a.every_boss,
+        "start_gap": a.start_gap,
+        "sib_prior": a.sib_prior,
+        "no_start_share": bool(a.no_start_share),
+        "bc_prior": a.bc_prior,
+        "bc_campfire_scale": a.bc_campfire_scale,
+        "bc_card_sha256": file_sha256(a.bc_card) if a.bc_prior > 0 else None,
+        "bc_campfire_sha256": file_sha256(a.bc_campfire) if a.bc_prior > 0 else None,
+        "ooc": bool(a.ooc),
+        "ooc_hp": a.ooc_hp if a.ooc else None,
+        "ooc_top": a.ooc_top if a.ooc else None,
+        "ooc_no_cards": bool(a.ooc_no_cards) if a.ooc else None,
+        "ooc_bc_sha256": file_sha256(a.ooc_bc) if (a.ooc and not a.ooc_no_cards) else None,
+        "w_every": a.w_every,
+        "w_lr": a.w_lr,
+        "w_epochs": a.w_epochs,
+        "w_batch": a.w_batch,
+        "select_data_set": bool(a.select_data),
+        "select_data_sha256": dir_sha256(a.select_data) if a.select_data else None,
+        "select_every": a.select_every,
+        "select_batch": a.select_batch,
+        "select_lr": a.select_lr,
+        "select_bc": a.select_bc,
+        "select_bc_attn_only": bool(a.select_bc_attn_only),
+        "select_repeats": a.select_repeats,
+        "card_extra_sha256": file_sha256(HERE / card_extra) if card_extra else None,
+    }
+    if saved_tcfg is not None:
+        saved_fp = saved_tcfg.get("fingerprint")
+        if saved_fp is None:     # pre-fingerprint train_config.json: compare the fields it recorded
+            sargs = saved_tcfg.get("args", {}) or {}
+            saved_fp = {}
+            if saved_tcfg.get("config", {}).get("sha256") is not None:
+                saved_fp["config_sha256"] = saved_tcfg["config"]["sha256"]
+            if saved_tcfg.get("ascension") is not None:
+                saved_fp["ascension"] = saved_tcfg["ascension"]
+            if saved_tcfg.get("eval_ascensions") is not None:
+                saved_fp["eval_ascensions"] = saved_tcfg["eval_ascensions"]
+            if (saved_tcfg.get("seed_file") or {}).get("sha256") is not None:
+                saved_fp["seed_file_sha256"] = saved_tcfg["seed_file"]["sha256"]
+            for k in ("seed", "tree_k", "tree_every", "every_ooc", "every_normal", "every_elite", "every_boss",
+                      "start_gap", "sib_prior", "bc_prior", "w_every", "w_lr", "w_epochs", "w_batch",
+                      "select_every", "select_batch", "select_lr", "select_bc", "select_repeats"):
+                if k in sargs:
+                    saved_fp[k] = sargs[k]
+            if "no_start_share" in sargs:
+                saved_fp["no_start_share"] = bool(sargs["no_start_share"])
+            if "ooc" in sargs:
+                saved_fp["ooc"] = bool(sargs["ooc"])
+                if saved_fp["ooc"]:
+                    for k in ("ooc_hp", "ooc_top"):
+                        if k in sargs:
+                            saved_fp[k] = sargs[k]
+                    if "ooc_no_cards" in sargs:
+                        saved_fp["ooc_no_cards"] = bool(sargs["ooc_no_cards"])
+            if "select_bc_attn_only" in sargs:
+                saved_fp["select_bc_attn_only"] = bool(sargs["select_bc_attn_only"])
+            if "select_data" in sargs:
+                saved_fp["select_data_set"] = bool(sargs["select_data"])
+        mismatched = [k for k, v in fingerprint.items() if k in saved_fp and saved_fp[k] != v]
+        if mismatched:
+            ap.error("--resume: fingerprint drift vs " + str(Path(a.out) / "train_config.json")
+                     + f" in {mismatched}; start a new --out instead of mixing inputs")
     tcfg = {"args": vars(a), "config": cfg_meta, "training": tr, "model": cfg["model"], "ascension": asc,
-            "eval_ascensions": eval_ascs}
+            "eval_ascensions": eval_ascs, "fingerprint": fingerprint}
     if seed_file_meta is not None:
         tcfg["seed_file"] = seed_file_meta
     (out / "train_config.json").write_text(json.dumps(tcfg, indent=1))
@@ -570,22 +705,25 @@ def main():
             sel_loss = None
             bc_loss = None
             if sel is not None and it % a.select_every == 0:
-                n_sel = min(a.select_batch, len(sel[2]))
-                idx = np.random.randint(0, len(sel[2]), n_sel)
-                o_s = torch.as_tensor(sel[0][idx], device=device)
-                m_s = torch.as_tensor(sel[1][idx], dtype=torch.bool, device=device)
-                y_s = torch.as_tensor([sel[2][j] for j in idx], device=device)
-                scores = agent.select_scores(o_s, m_s)
-                sel_loss = torch.nn.functional.cross_entropy(scores, y_s)
-                sel_opt.zero_grad(set_to_none=True)
-                sel_loss.backward()
-                sel_opt.step()
-                if bc_opt is not None:
-                    dist_s, _ = agent.dist_value(o_s, m_s, keep=token_keep(o_s) if a.compact else None)
-                    bc_loss = torch.nn.functional.cross_entropy(dist_s.logits, ACT_CHOICE + y_s)
-                    bc_opt.zero_grad(set_to_none=True)
-                    (a.select_bc * bc_loss).backward()
-                    bc_opt.step()
+                for _repeat in range(max(1, a.select_repeats)):
+                    n_sel = min(a.select_batch, len(sel[2]))
+                    idx = np.random.randint(0, len(sel[2]), n_sel)
+                    o_s = torch.as_tensor(sel[0][idx], device=device)
+                    m_s = torch.as_tensor(sel[1][idx], dtype=torch.bool, device=device)
+                    y_s = torch.as_tensor([sel[2][j] for j in idx], device=device)
+                    scores = agent.select_scores(o_s, m_s)
+                    sel_loss = torch.nn.functional.cross_entropy(scores, y_s)
+                    sel_opt.zero_grad(set_to_none=True)
+                    sel_loss.backward()
+                    sel_opt.step()
+                    if bc_opt is not None:
+                        dist_s, _ = agent.dist_value(o_s, m_s, keep=token_keep(o_s) if a.compact else None)
+                        bc_loss = torch.nn.functional.cross_entropy(dist_s.logits, ACT_CHOICE + y_s)
+                        bc_opt.zero_grad(set_to_none=True)
+                        (a.select_bc * bc_loss).backward()
+                        bc_opt.step()
+                        if a.select_bc_attn_only:
+                            agent.zero_grad(set_to_none=True)   # drop the unused grads on frozen params
             w_mae = None
             if opt_w is not None and it % a.w_every == 0:
                 w_mae = macro_update(agent, opt_w, ro, device, compact=a.compact,

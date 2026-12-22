@@ -65,15 +65,17 @@ def collect(env, tree, agent, ro, amp, device, check=False, compact=False, ooc=N
         if check:
             assert (v.obs == v.obs[first][inv]).all(), "slots sharing a node id do not share a state"
         m = no_unpick(o, m)
+        ooc_m = None
         if ooc is not None:
             ooc.apply(o, m)
+            ooc_m = m
         with autocast(device, amp):
             dist, val = agent.dist_value(o, m, keep=token_keep(v.obs[first]) if compact else None)
         logp_u, v_u = dist.logits, val.float()
         if bc_prior is not None and bc_beta:
             # A KL-style soft prior: adding beta * log p_human to the logits biases the sampled policy toward the human
             # out-of-combat choice without masking anything. PPO still sees these log-probs, so it can move away.
-            lp = bc_prior.log_prior(v.obs[first], v.mask[first])
+            lp = bc_prior.log_prior(v.obs[first], ooc_m if ooc_m is not None else v.mask[first])
             logp_u = torch.log_softmax(logp_u.float() + bc_beta * lp, -1)
             dist = torch.distributions.Categorical(logits=logp_u)
 
@@ -101,7 +103,11 @@ def collect(env, tree, agent, ro, amp, device, check=False, compact=False, ooc=N
         dist = torch.distributions.Categorical(logits=logp_u.index_select(0, row))
         act = dist.sample()
         ro.logp[t], ro.v[t], ro.act[t] = dist.log_prob(act), v_u.index_select(0, row), act
-        ro.obs[t], ro.mask[t] = v.obs, v.mask       # after the fork: the states the actions are taken in
+        # After the fork: the states and masks the actions are taken in.  With --ooc the mask the policy sampled
+        # from is the OOC-masked one, so store that mask (mapped through ``row`` after any fork); PPO's update
+        # recomputes log-probs from ro.mask and must see the same legal-action set as the rollout.
+        ro.obs[t] = v.obs
+        ro.mask[t] = (ooc_m.index_select(0, row).byte().cpu().numpy() if ooc_m is not None else v.mask)
         a = act.cpu().numpy()
         _, rew, term, trunc, info = env.step(a.astype(np.int32))
         eps += info["episodes"]
