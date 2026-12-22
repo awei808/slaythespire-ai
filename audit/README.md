@@ -42,7 +42,7 @@
 | [`data_pipeline_v21_2026-12-16.md`](data_pipeline_v21_2026-12-16.md) | 2020-11-30 数据边界审计、人类参考修复、当前 core 547,093 场 AI bank、570,547 行 archive_v31、锁定配置和子代理验收 | **当前数据/配置入口**；旧 `A20runs` 13,211 场退出，旧种子 + AI 半人类方案否证 |
 | [`v21_training_2026-12-17.md`](v21_training_2026-12-17.md) | v2.1 训练第一轮全过程：全局长训2M×2、战斗1.5M→5M、卡牌教师/DeckAttention-only、R的D300与B1k/D复评、5M扩训暂停点、本地权重清单 | **上一轮训练记录**；当前整局基线仍 Reward2 Stage2 17.320/17.787；D300门禁 R 已通过但未晋升 |
 | [`v21_1d_eval_and_p0_2026-12-20.md`](v21_1d_eval_and_p0_2026-12-20.md) | 阶段 1D 复评（D300 + B1k/D）、seed2 5M 对齐补训、P0 修复（--ooc mask、resume fingerprint、input hash manifest、强制 seed-file、cycle10 seed）与 reward A/B | 上一轮复评记录（2026-12-20）；1D/seed2 5M 未过 OOC 门禁，reward A/B 第一对结果混合、第二 seed 待下一轮补齐 |
-| [`v21_next_round_changes_2026-12-22.md`](v21_next_round_changes_2026-12-22.md) | 2026-12-22 下一轮配置变更与评估：终局牌组奖励、延迟收益目标屏分档干预、敌人退火 5/6→9/10、core/archive/manifest 重建与真机回放 | **当前下一轮配置记录**；reward 刷牌 A/B 移到下一轮，正式基线仍 Reward2 Stage2 |
+| [`v21_next_round_changes_2026-12-22.md`](v21_next_round_changes_2026-12-22.md) | 2026-12-22 下一轮配置变更与评估：终局牌组奖励（×1.5）、延迟收益目标屏分档干预、敌人退火 5/6→9/10、core/archive/manifest 重建与真机回放 | **当前下一轮配置记录**；reward 刷牌 A/B 移到下一轮，正式基线仍 Reward2 Stage2 |
 | [`ai_selfplay_reflection_2026-12-21.md`](ai_selfplay_reflection_2026-12-21.md) | AI 本人（无权重）实打多局 A20 的记录、复盘与训练理论：血量影子价值、机制条件化、延迟收益、营火辅助目标、地图观测缺口 | 单样本定性证据；对局可 `sts_rl.replay` 重放，文件在 `sts-lightspeed-toolkit/runs/ai_play/` |
 | [`card_teacher_2026-12-13.md`](card_teacher_2026-12-13.md) | 卡牌奖励教师方案、当前 `human_bc_final` 指标与 DeckAttention-only 实验 | 当前教师指标来自新 830 局；旧教师蒸馏结果保留为历史实验 |
 | [`curriculum_v3_2026-12-14.md`](curriculum_v3_2026-12-14.md) | v3 手工单卡/遗物/弃牌/小刀/毒课程：牌组设计、raw ID 契约、CPU 脚本验证 | 128/128 胜、109 零战损、全部 ≤3、128/128 焦点通过；已用于 1.5M 小成本训练 |

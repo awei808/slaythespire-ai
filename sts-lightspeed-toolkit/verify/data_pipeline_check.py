@@ -142,9 +142,9 @@ def check_configs():
     assert tr["r_human_hp_by_floor"] == ref["hp_by_floor"]
     assert len(tr["r_human_hp_by_floor"]) == 56
     assert tr["r_hp_by_act"] == [0.4, 0.15, 0.05, 0.0]
-    assert tr["r_deck_strike"] == -0.015 and tr["r_deck_strike_up"] == -0.02
-    assert tr["r_deck_defend"] == 0.005 and tr["r_deck_defend_up"] == 0.01
-    assert tr["r_deck_upgraded"] == 0.005
+    assert tr["r_deck_strike"] == -0.0225 and tr["r_deck_strike_up"] == -0.03
+    assert tr["r_deck_defend"] == 0.0075 and tr["r_deck_defend_up"] == 0.015
+    assert tr["r_deck_upgraded"] == 0.0075
     combat = json.loads((ROOT / "examples" / "silent_a20" / "config_v21_combat.json").read_text(encoding="utf-8"))
     assert combat["cost_weight"] == 3.0 and combat["win_bonus"] == 1.0 and combat["potion_weight"] == 0.2
     assert combat["hp_margin"] == 0.0 and combat["hp_penalty"] == 5.0
