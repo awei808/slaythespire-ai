@@ -231,6 +231,29 @@ def main():
     o1[0, off] = plain_id
     o1[1, off] = boss_id
     assert np.allclose(c.compute(o0, o1, zero(2), zero(2)), [0.15, 0.45])
+
+    # terminal deck terms: paid once on win/loss (not truncation), reading the final deck block.  Upgraded
+    # Strike/Defend get their upgraded tier weight and the universal upgraded-card term as well.
+    def deck_obs(cards):
+        o = np.zeros((1, native.OBS_SIZE), np.float32)
+        doff, drows, dw = native.OBS_LAYOUT["deck"]
+        for i, (cid, up) in enumerate(cards):
+            o[0, doff + i * dw] = cid + 1
+            o[0, doff + i * dw + 1] = float(up)
+        return o
+    c = RewardConfig(win=0.0, heart=0.0, deck_strike=-0.015, deck_strike_up=-0.02, deck_defend=0.005,
+                     deck_defend_up=0.01, deck_upgraded=0.005)
+    final = deck_obs([(STRIKE, 0), (STRIKE, 0), (STRIKE, 1), (DEFEND, 0), (DEFEND, 1),
+                      (ACROBATICS, 1), (ACROBATICS, 0)])
+    # 2 base Strikes, 1 upgraded Strike, 1 base Defend, 1 upgraded Defend, 3 upgraded cards
+    expected = 2 * -0.015 + -0.02 + 0.005 + 0.01 + 3 * 0.005
+    b = np.stack([row()] * 3)
+    a = b.copy()
+    r = c.compute(b, a, np.array([True, False, False]), np.array([False, True, False]),
+                  final_obs=np.repeat(final, 3, axis=0))
+    assert np.allclose(r, [expected, expected, 0.0]), r
+    assert np.allclose(c.compute(b, a, np.array([True, False, False]), np.array([False, True, False])),
+                       [0.0, 0.0, 0.0]), "no final observation means no deck term"
     combat_shaping_checks()
     print("reward check: OK")
 

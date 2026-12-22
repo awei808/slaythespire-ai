@@ -24,6 +24,12 @@ below it.
 block). ``noprog`` is paid per no-progress turn after ``noprog_after`` consecutive ones, capped per fight at
 ``noprog_fight_cap`` (0 = no cap). Both need full observations and are computed by ``CombatShaping``; ``StsVecEnv``
 owns its per-slot state and calls it around ``native.step``.
+
+``deck_strike`` / ``deck_strike_up`` / ``deck_defend`` / ``deck_defend_up`` / ``deck_upgraded`` are paid once when a
+run ends (won or lost; truncation does not end the game) from the final master deck in a full final observation.  A
+Strike uses its non-upgraded or upgraded weight; a Defend likewise; every upgraded card also adds ``deck_upgraded``
+(so an upgraded Strike/Defend receives its tier weight plus the universal upgrade term).  The deck block is capped at
+96 cards, the maximum the observation exposes.
 """
 from dataclasses import dataclass, asdict
 from typing import Optional
@@ -48,6 +54,9 @@ _BOSS_RELIC[[i + 1 for i, row in enumerate(native.RELIC_FACTS) if row[3] > 0]] =
 _PL_OFF = native.OBS_LAYOUT["player"][0]
 _MO_OFF, _MO_ROWS, _MO_W = native.OBS_LAYOUT["monsters"]
 _HA_OFF, _, _HA_W = native.OBS_LAYOUT["hand"]
+_DECK_OFF, _DECK_ROWS, _DECK_W = native.OBS_LAYOUT["deck"]
+_STRIKE_IDS = frozenset(i for i, n in enumerate(native.CARD_IDS) if str(n).startswith("Strike_"))
+_DEFEND_IDS = frozenset(i for i, n in enumerate(native.CARD_IDS) if str(n).startswith("Defend_"))
 _MO_HP, _MO_BLOCK, _MO_DMG, _MO_HITS = 1, 3, 8, 9
 _MON_STATUS = list(native.MONSTER_STATUS_NAMES)
 _MON_STATUS_BASE = native.MONSTER_BASE
@@ -99,16 +108,23 @@ class RewardConfig:
     noprog_after: int = 3      # consecutive no-progress turns before the penalty starts
     noprog: float = 0.0        # per no-progress turn after that (negative = penalty)
     noprog_fight_cap: float = 0.0   # per-fight floor on the accumulated penalty (0 = no cap; negative = cap)
+    deck_strike: float = 0.0   # terminal: per non-upgraded Strike in the final deck
+    deck_strike_up: float = 0.0  # terminal: per upgraded Strike in the final deck
+    deck_defend: float = 0.0   # terminal: per non-upgraded Defend in the final deck
+    deck_defend_up: float = 0.0  # terminal: per upgraded Defend in the final deck
+    deck_upgraded: float = 0.0  # terminal: per upgraded card in the final deck (Strike/Defend included)
 
     def to_dict(self) -> dict:
         return asdict(self)
 
     def compute(self, before: np.ndarray, after: np.ndarray, won: np.ndarray, lost: np.ndarray,
                 end_turn: Optional[np.ndarray] = None, before_relics: Optional[np.ndarray] = None,
-                after_relics: Optional[np.ndarray] = None) -> np.ndarray:
+                after_relics: Optional[np.ndarray] = None,
+                final_obs: Optional[np.ndarray] = None) -> np.ndarray:
         """before / after: [n, OBS_SIZE] observations; won / lost: [n] bools; end_turn: [n] bools (the action was
         end turn). before_relics / after_relics: optional [n, R] relic-id arrays; when omitted and the observations are
-        full, they are read from the relic block. Returns float32 [n]."""
+        full, they are read from the relic block. final_obs: optional full observations of the ended runs (shape
+        [n, OBS_SIZE]), required for the terminal deck terms. Returns float32 [n]."""
         b, a = before[:, :16].astype(np.float64), after[:, :16].astype(np.float64)
         r = np.zeros(len(before))
         ai = np.clip(a[:, G_ACT].astype(np.int64), 1, 4) - 1 if (self.hp_by_act is not None
@@ -168,6 +184,23 @@ class RewardConfig:
         if self.turn and end_turn is not None:
             r += self.turn * np.asarray(end_turn, dtype=np.float64)
         r += self.win * ((won & ~heart) | to_act4) + self.act4 * to_act4 + self.heart * heart + self.loss * lost
+        if final_obs is not None and (self.deck_strike or self.deck_strike_up or self.deck_defend
+                                      or self.deck_defend_up or self.deck_upgraded):
+            ended = (won | lost)
+            if ended.any():
+                deck = final_obs[ended, _DECK_OFF:_DECK_OFF + _DECK_ROWS * _DECK_W].reshape(-1, _DECK_ROWS, _DECK_W)
+                valid = deck[:, :, 0] > 0
+                ids = np.rint(deck[:, :, 0]).astype(np.int64) - 1
+                up = deck[:, :, 1] > 0.5
+                strike = valid & np.isin(ids, list(_STRIKE_IDS))
+                defend = valid & np.isin(ids, list(_DEFEND_IDS))
+                w = np.zeros(deck.shape[:2], np.float64)
+                w += np.where(strike & ~up, self.deck_strike, 0.0)
+                w += np.where(strike & up, self.deck_strike_up, 0.0)
+                w += np.where(defend & ~up, self.deck_defend, 0.0)
+                w += np.where(defend & up, self.deck_defend_up, 0.0)
+                w += np.where(valid & up, self.deck_upgraded, 0.0)
+                r[ended] += w.sum(axis=1)
         return r.astype(np.float32)
 
 

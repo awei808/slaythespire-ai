@@ -31,8 +31,8 @@ class StsVecEnv:
     - thin_share: training option, not the real game. A further share of runs starts with two Strikes and two Defends
       removed (``start_thin`` in the run; the archive does not keep them either).
     - modifier_share: training option, not the real game. That share of runs gets ``modifier=1``: enemy attacks,
-      max/current HP, block gain, healing and summons are scaled by 5/6. Sampled from the run seed; evaluation uses 0.
-      The archive does not keep these runs either, so an eased win is never reported as a real win.
+      max/current HP, block gain, healing and summons are scaled by 9/10 (a 10% easing). Sampled from the run seed;
+      evaluation uses 0. The archive does not keep these runs either, so an eased win is never reported as a real win.
     - characters: "ironclad" (default), one name for every slot, or a list of n names (any mix). A slot
       keeps its character across its resets; ``self.characters`` / the observation's class block say which.
     """
@@ -66,7 +66,7 @@ class StsVecEnv:
 
     # ---------------------------------------------------------------- core API
     def set_modifier_share(self, share: float):
-        """Share of *new* runs whose enemies are scaled by 5/6 (training only; evaluation keeps this at 0).
+        """Share of *new* runs whose enemies are scaled by 9/10 (training only; evaluation keeps this at 0).
         Runs already in progress keep the modifier they were sampled with."""
         self.native.set_modifier_share(float(share))
 
@@ -139,8 +139,12 @@ class StsVecEnv:
             after[ended] = v.final_obs[ended, :NG]
             if need_relics:
                 after_relics[ended] = relic_ids(v.final_obs[ended])
+        deck_terms = bool(self.reward_config.deck_strike or self.reward_config.deck_strike_up
+                          or self.reward_config.deck_defend or self.reward_config.deck_defend_up
+                          or self.reward_config.deck_upgraded)
         reward = self.reward_config.compute(before, after, won, term & ~won, actions == native.ACT_END_TURN,
-                                            before_relics=before_relics, after_relics=after_relics)
+                                            before_relics=before_relics, after_relics=after_relics,
+                                            final_obs=v.final_obs if deck_terms else None)
         if self.shaping is not None:
             reward = reward + self.shaping.after(v.obs, v.final_obs, actions, ended, ctx).astype(np.float32)
         self._ret += reward
