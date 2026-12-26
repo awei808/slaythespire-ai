@@ -24,6 +24,13 @@
   "start_share": 0.28,
   "start_max": 6,
   "thin_share": 0.12,
+  "start_bundles": [
+   ["Acrobatics", "Tactician", "Reflex"],
+   ["Footwork", "Blur"],
+   ["Grand Finale", "Backflip"],
+   ["Catalyst", "Deadly Poison", "Noxious Fumes"]
+  ],
+  "start_bundle_share": 1.0,
   "rollout": 64,
   "epochs": 3,
   "minibatch": 8192,

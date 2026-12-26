@@ -10,6 +10,45 @@ from .seeds import run_seed
 
 NG = 16   # global observation columns the rewards read (sts_rl.rewards)
 
+
+def _resolve_start_bundles(start_bundles):
+    """Validate start bundles and return raw simulator card ids (lists of ints).
+
+    Each bundle is a non-empty sequence of exact English names from ``native.CARD_NAMES`` or raw card ids.
+    """
+    if start_bundles is None:
+        return []
+    if isinstance(start_bundles, (str, bytes)):
+        raise ValueError("start_bundles must be a list of card-name lists")
+    names = list(native.CARD_NAMES)
+    out = []
+    for bi, bundle in enumerate(start_bundles):
+        if isinstance(bundle, (str, bytes)):
+            raise ValueError(f"start_bundles[{bi}] must be a non-empty list of card names or raw ids")
+        try:
+            cards = list(bundle)
+        except TypeError:
+            raise ValueError(f"start_bundles[{bi}] must be a non-empty list of card names or raw ids")
+        if not cards:
+            raise ValueError(f"start_bundles[{bi}] is empty")
+        ids = []
+        for card in cards:
+            if isinstance(card, str):
+                try:
+                    ids.append(names.index(card))
+                except ValueError:
+                    raise ValueError(f"start_bundles[{bi}]: unknown card {card!r} (exact names from native.CARD_NAMES)")
+            elif isinstance(card, (int, np.integer)) and not isinstance(card, bool):
+                cid = int(card)
+                if not 1 <= cid < len(names):
+                    raise ValueError(f"start_bundles[{bi}]: card id {cid} out of range")
+                ids.append(cid)
+            else:
+                raise ValueError(f"start_bundles[{bi}]: expected a card name or raw id, got {card!r}")
+        out.append(ids)
+    return out
+
+
 class StsVecEnv:
     """n runs stepped together in C++ (OpenMP); results do not depend on ``threads``.
 
@@ -33,6 +72,10 @@ class StsVecEnv:
     - modifier_share: training option, not the real game. That share of runs gets ``modifier=1``: enemy attacks,
       max/current HP, block gain, healing and summons are scaled by 9/10 (a 10% easing). Sampled from the run seed;
       evaluation uses 0. The archive does not keep these runs either, so an eased win is never reported as a real win.
+    - start_bundles, start_bundle_share: training option, not the real game. With probability ``start_bundle_share``
+      one of the fixed bundles (card names from ``native.CARD_NAMES`` or raw ids) is chosen from the run seed with its
+      own salt (independent of start_share / thin_share / modifier_share) and appended to the starting deck after any
+      start_share extra cards. All chosen cards are recorded in ``start_cards``; evaluation uses share 0 (real deck).
     - characters: "ironclad" (default), one name for every slot, or a list of n names (any mix). A slot
       keeps its character across its resets; ``self.characters`` / the observation's class block say which.
     """
@@ -40,11 +83,21 @@ class StsVecEnv:
     def __init__(self, n: int = 64, ascension: int = 0, threads: Optional[int] = None, max_steps: int = 0,
                  reward: Optional[RewardConfig] = None, final_act: bool = True, record: bool = True,
                  stats=None, archive=None, copy: bool = True, characters="ironclad", start_share: float = 0.0,
-                 start_max: int = 0, thin_share: float = 0.0, modifier_share: float = 0.0):
+                 start_max: int = 0, thin_share: float = 0.0, modifier_share: float = 0.0,
+                 start_bundles=None, start_bundle_share: float = 0.0):
         if not 0 <= ascension <= 20:
             raise ValueError("ascension 0 to 20")
         if not record and (stats is not None or archive is not None):
             raise ValueError("stats / archive need record=True (finished runs are reported from the episode log)")
+        try:
+            start_bundle_share = float(start_bundle_share)
+        except (TypeError, ValueError):
+            raise ValueError("start_bundle_share must be a number in 0..1")
+        if not 0.0 <= start_bundle_share <= 1.0:
+            raise ValueError("start_bundle_share must be between 0 and 1")
+        bundle_ids = _resolve_start_bundles(start_bundles)
+        if start_bundle_share > 0.0 and not bundle_ids:
+            raise ValueError("start_bundle_share > 0 needs at least one start bundle")
         import os
         self.n, self.ascension = n, ascension
         self.threads = threads or min(n, os.cpu_count() or 1)
@@ -57,7 +110,7 @@ class StsVecEnv:
         if len(chars) != n:
             raise ValueError("characters: one name, or one per env")
         self.native = native.VecEnv(n, ascension, self.threads, max_steps, final_act, record, list(chars), start_share, start_max,
-                                    thin_share, modifier_share)
+                                    thin_share, modifier_share, bundle_ids, start_bundle_share)
         self.characters = [native.CHARACTERS[c] for c in self.native.character]
         self._ret = np.zeros(n, np.float64)
         self._len = np.zeros(n, np.int64)

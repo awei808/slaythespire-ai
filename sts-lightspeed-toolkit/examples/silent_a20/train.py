@@ -18,8 +18,9 @@ steps and at the end), log.jsonl (one row per iteration, one per evaluation), mi
 --milestone-every steps) and the training runs' archive (episodes.jsonl, runs/: python -m sts_rl.report <out>).
 
 To stop a run and keep its progress, create the file STOP in --out: it stops after the iteration in progress, saved.
-Training runs may start with extra cards or a thinner deck (start_share, thin_share: upstream's settings, not the real
-game). Evaluations are the real game, on fixed seeds that training never uses.
+Training runs may start with extra cards, a thinner deck or a fixed card bundle (start_share, thin_share,
+start_bundles/start_bundle_share: training-only, not the real game). Evaluations are the real game, on fixed seeds
+that training never uses.
 
 Speed: --compact leaves out the empty token slots of each batch (a state fills about 20-60 of the 194; the output is the
 same, verify/compact_check.py), and then --micro 2048 fits: about twice the steps per second of the default path.
@@ -40,7 +41,7 @@ ROOT = HERE.parents[1]
 LOCKED_FULL_CONFIG = HERE / "config_v21_full.json"
 DEFAULT_COMBAT_AUX = ROOT.parent / "data" / "sts_human" / "final_2020_11_30" / "combat_aux_human_v21.npz"
 sys.path.insert(0, str(HERE))
-from sts_rl import RewardConfig, RunArchive, RunStats, StsVecEnv  # noqa: E402
+from sts_rl import RewardConfig, RunArchive, RunStats, StsVecEnv, native  # noqa: E402
 
 from agent import ACT_CHOICE, EmbedAgent, no_unpick, token_keep  # noqa: E402
 from combat_aux import load_combat_aux_data  # noqa: E402
@@ -87,6 +88,45 @@ def load_seed_file(name):
     if not seeds:
         raise ValueError(f"{p}: no seeds")
     return seeds, hashlib.sha256(raw).hexdigest()
+
+
+def resolve_start_bundles(spec):
+    """Validate training.start_bundles (exact English names in native.CARD_NAMES) and return raw card-id lists."""
+    if spec is None:
+        spec = []
+    if isinstance(spec, (str, bytes)) or not isinstance(spec, (list, tuple)):
+        raise ValueError("training.start_bundles must be a list of non-empty card-name lists")
+    names = list(native.CARD_NAMES)
+    out = []
+    for bi, bundle in enumerate(spec):
+        if isinstance(bundle, (str, bytes)) or not isinstance(bundle, (list, tuple)):
+            raise ValueError(f"training.start_bundles[{bi}] must be a non-empty list of card names")
+        if not bundle:
+            raise ValueError(f"training.start_bundles[{bi}] is empty")
+        ids = []
+        for card in bundle:
+            if not isinstance(card, str):
+                raise ValueError(f"training.start_bundles[{bi}]: card name must be a string, got {card!r}")
+            try:
+                ids.append(names.index(card))
+            except ValueError:
+                raise ValueError(f"training.start_bundles[{bi}]: unknown card {card!r} "
+                                 "(exact names from native.CARD_NAMES)")
+        out.append(ids)
+    return out
+
+
+def parse_start_bundle_share(value):
+    """Validate training.start_bundle_share: a probability in 0..1."""
+    if isinstance(value, bool):
+        raise ValueError(f"training.start_bundle_share must be a number in 0..1, got {value!r}")
+    try:
+        share = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"training.start_bundle_share must be a number in 0..1, got {value!r}")
+    if not 0.0 <= share <= 1.0:
+        raise ValueError(f"training.start_bundle_share must be in 0..1, got {value!r}")
+    return share
 
 
 def file_sha256(path):
@@ -269,6 +309,8 @@ def main():
                     "state with a choice, no sooner than this many steps after its last fork (0 = off)")
     ap.add_argument("--sib-prior", type=float, default=1.0, help="weight of the critic's value among the sibling returns")
     ap.add_argument("--no-start-share", action="store_true", help="every training run starts with the real starter deck")
+    ap.add_argument("--start-bundle-share", type=float, default=None,
+                    help="override training.start_bundle_share (training-only fixed start bundles; 0 = real starter deck)")
     ap.add_argument("--modifier", action="store_true", default=None,
                     help="training-only enemy easing: each run gets modifier 1 (all enemy attack/HP/block/heal/summon "
                          "stats x9/10) with probability 40%% early, annealed to 20%% at 100M. Evaluation is always vanilla. "
@@ -403,6 +445,8 @@ def main():
                      ("aux_batch", a.aux_batch)):
         if val is not None:
             tr[key] = val
+    if a.start_bundle_share is not None:
+        tr["start_bundle_share"] = a.start_bundle_share
     micro, eval_runs, log_every = a.micro, a.eval_runs, a.log_every
     if a.smoke:
         tr.update(n_envs=256, rollout=8, minibatch=512)
@@ -410,6 +454,18 @@ def main():
         a.steps = min(a.steps, 256 * 8 * 12)
     if a.no_start_share:
         tr.update(start_share=0.0, start_max=0, thin_share=0.0)
+        if "start_bundle_share" in tr or "start_bundles" in tr:
+            tr["start_bundle_share"] = 0.0
+    raw_start_bundles = tr.get("start_bundles", [])
+    if raw_start_bundles is None:
+        raw_start_bundles = []
+    try:
+        start_bundles = resolve_start_bundles(raw_start_bundles)
+        start_bundle_share = parse_start_bundle_share(tr.get("start_bundle_share", 0.0))
+    except ValueError as e:
+        ap.error(str(e))
+    if start_bundle_share > 0.0 and not start_bundles:
+        ap.error("training.start_bundle_share > 0 needs non-empty training.start_bundles")
     # A resumed run is locked to the model/training/reward config it was started with. Refuse silent config drift
     # (e.g. edited r_human_hp_by_floor or reward keys) instead of mixing old logp/reward definitions.
     saved_tcfg = None
@@ -575,6 +631,9 @@ def main():
         "start_gap": a.start_gap,
         "sib_prior": a.sib_prior,
         "no_start_share": bool(a.no_start_share),
+        "start_bundles": [list(b) for b in raw_start_bundles],
+        "start_bundle_ids": start_bundles,
+        "start_bundle_share": start_bundle_share,
         "bc_prior": a.bc_prior,
         "bc_campfire_scale": a.bc_campfire_scale,
         "bc_card_sha256": file_sha256(a.bc_card) if a.bc_prior > 0 else None,
@@ -654,8 +713,9 @@ def main():
         archive_meta["seed_file"] = seed_file_meta
     archive = RunArchive(out, keep_top=20, keep_floor=20, sample_rate=0.004, meta=archive_meta)
     env = StsVecEnv(n=n, archive=archive, copy=False, start_share=tr["start_share"], start_max=tr["start_max"],
-                    thin_share=tr["thin_share"], modifier_share=modifier_share(step), **kw)
-    eval_envs = [(ea, StsVecEnv(n=100, **{**kw, "ascension": ea})) for ea in eval_ascs]   # always vanilla
+                    thin_share=tr["thin_share"], modifier_share=modifier_share(step),
+                    start_bundles=start_bundles, start_bundle_share=start_bundle_share, **kw)
+    eval_envs = [(ea, StsVecEnv(n=100, **{**kw, "ascension": ea})) for ea in eval_ascs]   # always vanilla (no bundles)
     tree, ro, stats = Tree(n, a.tree_k, every, a.seed, a.start_gap), Rollout(T, n, device), RunStats()
     pool_total = len(seed_file_seeds) - n if seed_file_seeds is not None else 0
 
@@ -776,6 +836,12 @@ def main():
             real = [e for e in eps if REAL(e)]
             for e in real:
                 stats.add(e)
+            # Training-only start bundles (e.g. share 1.0) put start_cards on every run, so `real` can be empty.
+            # Keep the log's train_* scalars informative from the available complete runs, without counting
+            # constructed runs in RunStats/archive/real evaluation (those stay real-only).
+            stat_eps = real
+            if not stat_eps and eps:
+                stat_eps = [e for e in eps if not e.get("truncated", False)] or eps
             row = {"step": step, "it": it, "asc": asc, "sps": T * n / (time.perf_counter() - t0), "rollout_s": t1 - t0,
                    "update_s": time.perf_counter() - t1, "forks_per_tick": forks / T, "shared": shared,
                    "cohort": (ro.coh >= 0).float().mean().item(), "micro": micro,
@@ -801,7 +867,7 @@ def main():
             if a.tree_k > 1:                    # forks per fight, by kind (the plan's own measure of the density)
                 per_fight = np.where(by[1] > 0, by[0] / np.maximum(by[1], 1), 0.0).tolist()
                 row.update(forks_by=by[0].tolist(), fights_by=by[1].tolist(), forks_per_fight=per_fight)
-            row.update({"train_" + k: v for k, v in ep_scalars(real).items()} if real else {})
+            row.update({"train_" + k: v for k, v in ep_scalars(stat_eps).items()} if stat_eps else {})
             if device.type == "cuda":
                 row["peak_gb"] = torch.cuda.max_memory_allocated() / 2 ** 30
             log(row)

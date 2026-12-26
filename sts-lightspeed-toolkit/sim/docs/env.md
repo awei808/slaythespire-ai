@@ -16,7 +16,8 @@ Most users want the Python package `bindings/sts_rl` (below). The native module 
   action is not valid; nothing changes),
   `observe() -> float32[OBS_SIZE]`, `mask() -> uint8[N_ACTIONS]`, `clone()`, `episode()` (the run so far, see
   "Episode log"), `record` (keep the episode log; default on), `done`, `won`, `lost`, `floor`, `seed`, `steps`.
-- `VecEnv(n, ascension, threads=1, max_steps=0, final_act=True, record=True, characters=None)`: `characters` is
+- `VecEnv(n, ascension, threads=1, max_steps=0, final_act=True, record=True, characters=None, start_share=0.0,
+  start_max=0, thin_share=0.0, modifier_share=0.0, start_bundles=(), start_bundle_share=0.0)`: `characters` is
   None (Ironclad), one character for every slot, or a list of n (any mix; a slot keeps its character across its
   resets; numpy `character` holds the index per slot). A mixed batch gives each slot exactly what it gives alone
   (`sts_rl.check_env`). `reset(seeds)`,
@@ -25,6 +26,11 @@ Most users want the Python package `bindings/sts_rl` (below). The native module 
   A slot that ends (game over: `terminated`; `max_steps` env steps without an end: `truncated`) keeps its last
   observation in `final_obs` and is reset at once with its next seed (`seed_i + k*n`); `obs` then holds the new run's
   first observation. Results do not depend on `threads` (OpenMP, one thread per slot per call).
+  `start_bundles` (a list of non-empty lists of raw card ids) and `start_bundle_share` (0..1) are training-only:
+  with that probability one bundle is chosen from the run seed with a separate salt (independent of the
+  `start_share` / `thin_share` / `modifier_share` draws) and appended after any `start_share` extra cards. The
+  chosen cards are recorded in `start_cards`; all reset paths (explicit `reset`, in-step auto-reset and seed-pool
+  auto-reset) use the same deterministic selection. Defaults keep the old behavior (no bundles).
   `fork(src, dst)` (two equal-length lists): `dst[k]` becomes a copy of `src[k]`, the same run (seed, RNG state, actions
   so far), so the two differ only in the actions played after the fork (tree rollouts; each finished run still replays
   from its seed and actions). A slot that is a source is not overwritten by the same call; an overwritten run is dropped.
@@ -53,6 +59,7 @@ logger.log(stats.to_scalars())                  # win_rate, floor_mean, death_fl
 
 - `StsVecEnv(..., start_share=0.5, start_max=6)`: training option, not the real game (off by default). That share of runs starts with one random rare and two random uncommons of the class in the deck, plus random class cards up to `start_max` in all, chosen from the seed without using the game's RNG. The run records `start_cards`, `sts_rl.replay` reproduces it, and the archive does not keep it, since it cannot be played back.
 - `StsVecEnv(..., thin_share=0.12)`: training option, not the real game (off by default). A further share of runs, apart from `start_share`, starts with two Strikes and two Defends removed. The run records `start_thin`, `sts_rl.replay` reproduces it, and the archive does not keep it.
+- `StsVecEnv(..., start_bundles=None, start_bundle_share=0.0)`: training option, not the real game (off by default). With probability `start_bundle_share`, one fixed bundle (each bundle a non-empty list of exact names from `CARD_NAMES` or raw card ids) is chosen from the run seed with its own salt, independent of `start_share` / `thin_share` / `modifier_share`, and appended to the starting deck after any `start_share` extra cards. The chosen cards are recorded in `start_cards` (so `sts_rl.replay` reproduces the run and the archive does not keep it); `start_share` and `thin_share` behavior is unchanged. Evaluation passes share 0, so evaluation stays the real starter deck.
 - `StsVecEnv(..., modifier_share=0.4)`: training option, not the real game (off by default). That share of runs gets
   `modifier=1`, scaling enemy attacks, max/current HP, block gain, healing and independently spawned summons by 9/10 (a 10% easing).
   Derived values scale once: a slime split inherits the already-scaled parent HP, a heal from a scaled attack and the

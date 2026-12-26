@@ -18,6 +18,12 @@ ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT.parent / "data" / "sts_human"
 HUMAN = DATA / "final_2020_11_30"
 MIN_BUILD = "2020-11-30"
+START_BUNDLES = [
+    ["Acrobatics", "Tactician", "Reflex"],
+    ["Footwork", "Blur"],
+    ["Grand Finale", "Backflip"],
+    ["Catalyst", "Deadly Poison", "Noxious Fumes"],
+]
 
 
 def load_jsonl(path):
@@ -147,6 +153,15 @@ def check_configs():
     assert tr["r_deck_upgraded"] == 0.0075
     assert full["model"].get("combat_heads") is True
     assert tr["aux_dmg_weight"] == 0.02 and tr["aux_hp_weight"] == 0.02 and tr["aux_batch"] == 256
+    assert tr["start_bundles"] == START_BUNDLES and tr["start_bundle_share"] == 1.0
+    prog = json.loads((ROOT / "examples" / "silent_a20" / "config_v21_full_cards_progress.json").read_text(encoding="utf-8"))
+    ptr = prog["training"]
+    assert ptr["start_bundles"] == START_BUNDLES and ptr["start_bundle_share"] == 1.0
+    assert ptr["r_cards_need_progress"] is True and tr["r_cards_need_progress"] is False
+    full_cmp, prog_cmp = json.loads(json.dumps(full)), json.loads(json.dumps(prog))
+    full_cmp["training"].pop("r_cards_need_progress")
+    prog_cmp["training"].pop("r_cards_need_progress")
+    assert full_cmp == prog_cmp, "config_v21_full_cards_progress.json differs beyond r_cards_need_progress"
     combat = json.loads((ROOT / "examples" / "silent_a20" / "config_v21_combat.json").read_text(encoding="utf-8"))
     assert combat["cost_weight"] == 3.0 and combat["win_bonus"] == 1.0 and combat["potion_weight"] == 0.2
     assert combat["hp_margin"] == 0.0 and combat["hp_penalty"] == 5.0
@@ -155,7 +170,7 @@ def check_configs():
     for key in ("data", "split_json", "load"):
         p = Path(combat[key])
         assert (p if p.is_absolute() else ROOT / p).exists(), (key, combat[key])
-    print("locked configs: full=v2+reward2, combat=min-loss v3.1 mix ok")
+    print("locked configs: full=v2+reward2+start_bundles, combat=min-loss v3.1 mix ok")
 
 
 def _sha256(path):

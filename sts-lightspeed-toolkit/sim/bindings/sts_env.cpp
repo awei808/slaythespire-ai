@@ -2,6 +2,7 @@
 #include <cctype>
 #include <cstdint>
 #include <iterator>
+#include <random>
 #include <string>
 #include <stdexcept>
 #include <vector>
@@ -204,6 +205,20 @@ py::dict episodeDict(const Env &e) {
 // index aliases one element.)
 std::vector<py::ssize_t> shape1(int n) { return {n}; }
 
+// Training-only start bundles: one fixed bundle is appended to the starter deck for a share of runs. The choice uses
+// its own salt, independent of the start-card/thin (START_SALT) and modifier draws, so enabling bundles leaves the
+// existing random starts unchanged.
+constexpr std::uint64_t START_BUNDLE_SALT = 0x2545f4914f6cdd1dULL;
+
+std::vector<CardId> startBundleForSeed(const std::vector<std::vector<CardId>> &bundles, std::uint64_t seed,
+                                       double share) {
+    if (share <= 0.0 || bundles.empty()) return {};
+    std::mt19937_64 rng(seed ^ START_BUNDLE_SALT);
+    const double u = static_cast<double>(rng() >> 11) * 0x1p-53;
+    if (u >= share) return {};
+    return bundles[static_cast<std::size_t>(rng() % bundles.size())];
+}
+
 // A batch of envs stepped together. A slot that ends (game over, or max_steps env steps: truncated) keeps its last
 // observation in final_obs, is reset at once with the next seed of its own sequence (seed_i, seed_i + n, ...), and
 // its finished run is kept for pop_episodes(). A seed pool set with set_seed_pool() replaces that per-slot sequence for
@@ -217,6 +232,8 @@ struct VecEnv {
     int startMax;
     double thinShare;    // Env::randomStartThin: a further share of runs that start thin
     double modifierShare;  // Env::randomModifier: share of runs whose enemies are scaled by 9/10 (training only)
+    double startBundleShare;  // share of runs that get one fixed start bundle appended (training only)
+    std::vector<std::vector<CardId>> startBundles;   // raw card ids; empty = no bundles
     std::vector<CharacterClass> chars;   // per slot, kept across that slot's resets
     std::vector<Env> envs;
     std::vector<std::uint64_t> nextSeed;
@@ -239,13 +256,30 @@ struct VecEnv {
 
     // characters: None (all Ironclad), one character for every slot, or a list of n (any mix).
     VecEnv(int n, int asc, int threads, std::int64_t maxSteps, bool finalAct, bool record, const py::object &characters,
-           double startShare, int startMax, double thinShare, double modifierShare)
+           double startShare, int startMax, double thinShare, double modifierShare,
+           const std::vector<std::vector<int>> &bundles, double bundleShare)
         : n(n), asc(asc), threads(threads), maxSteps(maxSteps), finalAct(finalAct), record(record),
           startShare(startShare), startMax(startMax), thinShare(thinShare),
           modifierShare(std::max(0.0, std::min(1.0, modifierShare))),
+          startBundleShare(bundleShare),
           chars(n, CharacterClass::IRONCLAD), envs(n), nextSeed(n), finished(n), obs({n, OBS_SIZE}),
           finalObs({n, OBS_SIZE}), mask({n, N_ACTIONS}), terminated(shape1(n)), truncated(shape1(n)), won(shape1(n)),
           floor(shape1(n)), seed(shape1(n)), character(shape1(n)), scenario(shape1(n)), scenarioId(n, -1) {
+        if (!(bundleShare >= 0.0 && bundleShare <= 1.0))
+            throw std::invalid_argument("start_bundle_share must be in 0..1");
+        for (const auto &bundle : bundles) {
+            if (bundle.empty()) throw std::invalid_argument("start_bundles: empty bundle");
+            std::vector<CardId> cards;
+            cards.reserve(bundle.size());
+            for (const int id : bundle) {
+                if (id <= 0 || id >= static_cast<int>(std::size(cardNames)))
+                    throw std::invalid_argument("start_bundles: card id out of range");
+                cards.push_back(static_cast<CardId>(id));
+            }
+            startBundles.push_back(std::move(cards));
+        }
+        if (startBundleShare > 0.0 && startBundles.empty())
+            throw std::invalid_argument("start_bundle_share > 0 needs at least one start bundle");
         if (py::isinstance<py::list>(characters) || py::isinstance<py::tuple>(characters)) {
             const auto seq = characters.cast<py::sequence>();
             if (static_cast<int>(seq.size()) != n) throw std::invalid_argument("need one character per env");
@@ -255,6 +289,14 @@ struct VecEnv {
         }
         for (int i = 0; i < n; ++i) character.mutable_data()[i] = static_cast<std::uint8_t>(chars[i]);
         for (auto &e : envs) e.record = record;
+    }
+
+    // The start cards for one run: the existing random extra cards (start_share/start_max), then the chosen bundle.
+    std::vector<CardId> startCardsFor(std::uint64_t s, CharacterClass character) const {
+        std::vector<CardId> cards = Env::randomStartCards(s, character, startShare, startMax);
+        const auto bundle = startBundleForSeed(startBundles, s, startBundleShare);
+        cards.insert(cards.end(), bundle.begin(), bundle.end());
+        return cards;
     }
 
     void refresh(int i) {
@@ -324,7 +366,7 @@ struct VecEnv {
         scenarios.clear();
         std::fill(scenarioId.begin(), scenarioId.end(), -1);
         for (int i = 0; i < n; ++i) {
-            envs[i].reset(seeds[i], asc, finalAct, chars[i], Env::randomStartCards(seeds[i], chars[i], startShare, startMax),
+            envs[i].reset(seeds[i], asc, finalAct, chars[i], startCardsFor(seeds[i], chars[i]),
                           Env::randomStartThin(seeds[i], startShare, thinShare),
                           Env::randomModifier(seeds[i], modifierShare));
             envs[i].episode.seed = seeds[i];
@@ -368,7 +410,7 @@ struct VecEnv {
                     } else if (combatMode) {
                         startScenarioAt(i, (scenarioId[i] + 1) % static_cast<int>(scenarios.size()));
                     } else {
-                        e.reset(nextSeed[i], asc, finalAct, chars[i], Env::randomStartCards(nextSeed[i], chars[i], startShare, startMax),
+                        e.reset(nextSeed[i], asc, finalAct, chars[i], startCardsFor(nextSeed[i], chars[i]),
                                 Env::randomStartThin(nextSeed[i], startShare, thinShare),
                                 Env::randomModifier(nextSeed[i], modifierShare));
                         nextSeed[i] += n;
@@ -386,7 +428,7 @@ struct VecEnv {
                     startScenarioAt(i, (scenarioId[i] + 1) % static_cast<int>(scenarios.size()));
                 } else {
                     const std::uint64_t s = seedPoolPos < seedPool.size() ? seedPool[seedPoolPos++] : nextSeed[i];
-                    e.reset(s, asc, finalAct, chars[i], Env::randomStartCards(s, chars[i], startShare, startMax),
+                    e.reset(s, asc, finalAct, chars[i], startCardsFor(s, chars[i]),
                             Env::randomStartThin(s, startShare, thinShare),
                             Env::randomModifier(s, modifierShare));
                     nextSeed[i] += n;
@@ -595,10 +637,12 @@ PYBIND11_MODULE(sts_env, m) {
         .def_property_readonly("steps", [](const Env &e) { return e.steps; });
 
     py::class_<VecEnv>(m, "VecEnv")
-        .def(py::init<int, int, int, std::int64_t, bool, bool, const py::object &, double, int, double, double>(), py::arg("n"), py::arg("ascension"),
+        .def(py::init<int, int, int, std::int64_t, bool, bool, const py::object &, double, int, double, double,
+                      const std::vector<std::vector<int>> &, double>(), py::arg("n"), py::arg("ascension"),
              py::arg("threads") = 1, py::arg("max_steps") = 0, py::arg("final_act") = true, py::arg("record") = true,
              py::arg("characters") = py::none(), py::arg("start_share") = 0.0, py::arg("start_max") = 0, py::arg("thin_share") = 0.0,
-             py::arg("modifier_share") = 0.0)
+             py::arg("modifier_share") = 0.0, py::arg("start_bundles") = std::vector<std::vector<int>>{},
+             py::arg("start_bundle_share") = 0.0)
         .def("set_modifier_share", &VecEnv::setModifierShare, "anneal the share of new runs with enemies scaled by 9/10")
         .def("set_seed_pool", &VecEnv::setSeedPool,
              "replace the FIFO pool of seeds that automatic resets use (until empty; reset() keeps its own seeds)")
